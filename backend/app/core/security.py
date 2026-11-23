@@ -38,6 +38,11 @@ WHITELIST_PATHS = [
     '/it/api/auth/refresh',
 ]
 
+# 白名单前缀（公开只读接口等）
+WHITELIST_PREFIXES = [
+    '/it/api/public/',
+]
+
 # HTTP Bearer 认证
 security = HTTPBearer(auto_error=False)
 
@@ -176,7 +181,8 @@ async def get_current_user(
             user_id = user['user_id']
     """
     # 检查白名单
-    if request.url.path in WHITELIST_PATHS:
+    path = request.url.path or ''
+    if path in WHITELIST_PATHS or any(path.startswith(p) for p in WHITELIST_PREFIXES):
         return None
     
     # 提取 token

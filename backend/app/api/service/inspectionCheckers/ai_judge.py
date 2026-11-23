@@ -19,6 +19,25 @@ _ANALYZE_SYSTEM = (
 class InspectionAiJudge(object):
     """自然语言判定 + 失败自动分析。"""
 
+    # 明显配置/环境问题：本地归因，避免拖长 AI 请求把平台库连接拖死
+    _CONFIG_ERROR_MARKERS = (
+        'does not exist',
+        '不存在',
+        'unknown column',
+        'unknown table',
+        'no such table',
+        'no such column',
+        'syntax error',
+        'access denied',
+        'authentication failed',
+        'password authentication failed',
+        'permission denied',
+        'could not connect',
+        'connection refused',
+        'name or service not known',
+        'relation "',  # PostgreSQL: relation "xxx" does not exist
+    )
+
     @staticmethod
     def _trim_evidence(evidence, max_chars=6000):
         try:
@@ -28,6 +47,31 @@ class InspectionAiJudge(object):
         if len(text) > max_chars:
             return text[:max_chars] + '...(truncated)'
         return text
+
+    @staticmethod
+    def _looks_like_config_error(error_message):
+        text = (error_message or '').lower()
+        if not text:
+            return False
+        for marker in InspectionAiJudge._CONFIG_ERROR_MARKERS:
+            if marker.lower() in text:
+                return True
+        return False
+
+    @staticmethod
+    def _local_config_analysis(error_message, item_type=''):
+        return {
+            'root_cause': (error_message or '配置或环境异常')[:400],
+            'category': '配置错误',
+            'impact': '巡检未能采集有效数据，结果不可信',
+            'suggestions': [
+                '核对巡检 SQL/接口与目标库表、字段是否一致',
+                '核对数据库连接配置（库名、账号、权限、网络）',
+                '修正配置后手动触发一次验证',
+            ],
+            'source': 'local',
+            'item_type': item_type or '',
+        }
 
     @staticmethod
     def judge(expectation, evidence, item_type=''):
@@ -134,8 +178,8 @@ class InspectionAiJudge(object):
         parsed, err = AIService.request_json(
             prompt,
             error_prefix='巡检失败分析',
-            read_timeout=60,
-            max_retries=2,
+            read_timeout=45,
+            max_retries=1,
             max_tokens=800,
             temperature=0.2,
             system_prompt=_ANALYZE_SYSTEM,
@@ -173,13 +217,18 @@ class InspectionAiJudge(object):
 
         # 采集阶段已 error：直接失败分析
         if status == 'error':
-            analysis, aerr = InspectionAiJudge.analyze_failure(
-                expectation, payload, error_message, item_type=item_type, status='error'
-            )
-            if analysis:
-                payload['ai_analysis'] = analysis
-            elif aerr:
-                payload['ai_analysis_error'] = aerr
+            if InspectionAiJudge._looks_like_config_error(error_message):
+                payload['ai_analysis'] = InspectionAiJudge._local_config_analysis(
+                    error_message, item_type=item_type
+                )
+            else:
+                analysis, aerr = InspectionAiJudge.analyze_failure(
+                    expectation, payload, error_message, item_type=item_type, status='error'
+                )
+                if analysis:
+                    payload['ai_analysis'] = analysis
+                elif aerr:
+                    payload['ai_analysis_error'] = aerr
             base['result'] = payload
             return base
 

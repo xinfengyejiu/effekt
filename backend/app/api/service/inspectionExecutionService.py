@@ -14,6 +14,27 @@ logger = logging.getLogger(__name__)
 class InspectionExecutionService(object):
 
     @staticmethod
+    def _ensure_db(db):
+        """AI 等长耗时后平台库连接可能已被服务端掐断，探测并重连。"""
+        from sqlalchemy import text
+        from app.core.database import get_session_factory
+
+        try:
+            db.execute(text('SELECT 1'))
+            return db
+        except Exception:
+            logger.warning('巡检执行库连接已失效，正在重连')
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            try:
+                db.close()
+            except Exception:
+                pass
+            return get_session_factory()()
+
+    @staticmethod
     def trigger_execution(db, task_id, trigger_type='manual', user_id=None):
         """
         触发巡检任务执行（异步，在后台线程中执行）。
@@ -176,7 +197,7 @@ class InspectionExecutionService(object):
                     checker = get_checker(item['item_type'])
                     result = checker.execute(config, timeout=item.get('timeout_seconds', 30))
 
-                    # AI 为主：自然语言判定 + 失败自动分析
+                    # AI 为主：自然语言判定 + 失败自动分析（可能较久，结束后需确认库连接）
                     from app.api.service.inspectionCheckers.ai_judge import InspectionAiJudge
                     result = InspectionAiJudge.apply_ai_to_checker_result(
                         result, config, item_type=item.get('item_type', '')
@@ -192,6 +213,7 @@ class InspectionExecutionService(object):
                         'duration_ms': result.get('duration_ms', 0),
                         'end_time': datetime.now(),
                     }
+                    db = InspectionExecutionService._ensure_db(db)
                     InspectionDao.update_execution_item(db, exec_item_id, update_values)
                     db.commit()
                     if exec_status in (3, 4):
@@ -204,7 +226,10 @@ class InspectionExecutionService(object):
                             FailureAttributionService.classify_and_store_inspection_item(db, item_row)
                             db.commit()
                         except Exception:
-                            pass
+                            try:
+                                db.rollback()
+                            except Exception:
+                                db = InspectionExecutionService._ensure_db(db)
 
                     if result['status'] == 'pass':
                         pass_count += 1
@@ -236,13 +261,26 @@ class InspectionExecutionService(object):
                 except Exception as e:
                     logger.error('巡检项执行异常 [item=%s]: %s', item['id'], str(e))
                     error_count += 1
-                    InspectionDao.update_execution_item(db, exec_item_id, {
-                        'status': 4,
-                        'error_message': str(e),
-                        'duration_ms': 0,
-                        'end_time': datetime.now(),
-                    })
-                    db.commit()
+                    try:
+                        db.rollback()
+                    except Exception:
+                        pass
+                    db = InspectionExecutionService._ensure_db(db)
+                    try:
+                        InspectionDao.update_execution_item(db, exec_item_id, {
+                            'status': 4,
+                            'error_message': str(e),
+                            'duration_ms': 0,
+                            'end_time': datetime.now(),
+                        })
+                        db.commit()
+                    except Exception as persist_err:
+                        logger.error('巡检项结果落库失败 [item=%s]: %s', item['id'], str(persist_err))
+                        try:
+                            db.rollback()
+                        except Exception:
+                            pass
+                        db = InspectionExecutionService._ensure_db(db)
                     fail_items.append({
                         'item_type': item['item_type'],
                         'name': display_name,
@@ -306,13 +344,24 @@ class InspectionExecutionService(object):
 
         except Exception as e:
             logger.error('巡检执行异常 [execution=%s]: %s', execution_id, str(e))
-            InspectionDao.update_execution(db, execution_id, {
-                'status': 5,
-                'end_time': datetime.now(),
-            })
-            db.commit()
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            db = InspectionExecutionService._ensure_db(db)
+            try:
+                InspectionDao.update_execution(db, execution_id, {
+                    'status': 5,
+                    'end_time': datetime.now(),
+                })
+                db.commit()
+            except Exception as persist_err:
+                logger.error('巡检执行终态落库失败 [execution=%s]: %s', execution_id, str(persist_err))
         finally:
-            db.close()
+            try:
+                db.close()
+            except Exception:
+                pass
 
     @staticmethod
     def get_execution_detail(db, execution_id):

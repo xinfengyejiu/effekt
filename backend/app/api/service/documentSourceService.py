@@ -565,6 +565,22 @@ class DocumentSourceService:
         contexts = []
         workspace_root = os.getcwd()
         for item in items:
+            # Skill 包：注入 SKILL.md + 同目录其它 md
+            if path_field == 'skill_file_path':
+                from .skillService import SkillService
+                content, err_msg = SkillService.load_skill_package_content(item)
+                if err_msg:
+                    return [], err_msg
+                file_path = getattr(item, path_field, None) or ''
+                if file_path and not os.path.isabs(file_path):
+                    file_path = os.path.join(workspace_root, file_path)
+                contexts.append({
+                    'id': item.id,
+                    'name': item.name,
+                    'path': os.path.abspath(file_path) if file_path else '',
+                    'content': content
+                })
+                continue
             file_path = getattr(item, path_field, None)
             if not file_path:
                 return [], f'{source_label}「{getattr(item, "name", "")}」未配置文件路径'

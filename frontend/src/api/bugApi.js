@@ -76,7 +76,8 @@ export function importBugExcel(productId, projectId, file) {
   return request({
     url: '/bug/import',
     method: 'post',
-    data: formData
+    data: formData,
+    timeout: 180000
   })
 }
 

@@ -102,7 +102,7 @@
         </el-form-item>
         <el-form-item class="bug-column-setting-item">
           <div class="bug-table-toolbar-actions">
-            <el-button size="small" @click="openBugImportDialog">导入Excel</el-button>
+            <el-button size="small" @click="openBugImportDialog">导入</el-button>
             <el-button size="small" @click="fillCreatedByMe">由我创建的</el-button>
             <el-button size="small" @click="fillAssignedToMe">指派给我的</el-button>
             <el-popover v-model="columnSettingVisible" placement="bottom-end" width="300" trigger="click">
@@ -168,7 +168,7 @@
     <el-dialog title="批量上传" :visible.sync="bugImportDialogVisible" width="720px" @close="resetBugImportDialog">
       <div class="bug-import-panel">
         <div class="bug-import-title">上传 Bug</div>
-        <div class="bug-import-subtitle">仅支持 xlsx 文件，系统将按表头解析 Bug 数据</div>
+        <div class="bug-import-subtitle">支持 .xlsx / .csv（含禅道「全部 Bug」导出），系统将按表头解析 Bug 数据</div>
         <el-form class="bug-import-form" :model="importForm" label-width="72px" size="small">
           <el-form-item label="产品">
             <el-select v-model="importForm.productId" filterable placeholder="请选择产品" style="width: 100%;" @change="handleImportProductChange">
@@ -183,12 +183,12 @@
         </el-form>
         <div class="bug-import-dropzone" @dragover.prevent @drop.prevent="onImportFileDrop">
           <div class="bug-import-drop-text">拖拽文件到此处，或<span class="link-text" @click="triggerImportFileSelect">点击选择</span></div>
-          <div class="bug-import-file-tip">必填列：标题。可选列：模块、描述、类型、严重程度、优先级、状态、当前指派、创建人、环境、复现步骤、解决方案、解决版本、解决人、复现率</div>
+          <div class="bug-import-file-tip">平台模板必填列：标题。禅道导出识别：Bug标题、重现步骤、Bug状态、由谁创建、指派给、解决者等。</div>
           <div v-if="importFile" class="bug-import-file-name">当前文件：{{ importFile.name }}</div>
-          <input ref="importFileInput" class="hidden-file-input" type="file" accept=".xlsx" @change="onImportFileChange">
+          <input ref="importFileInput" class="hidden-file-input" type="file" accept=".xlsx,.csv,text/csv" @change="onImportFileChange">
         </div>
         <div class="bug-import-actions">
-          <el-button type="text" @click="downloadBugImportTemplate">下载标准模板</el-button>
+          <el-button type="text" @click="downloadBugImportTemplate">下载标准模板（xlsx）</el-button>
           <el-button type="primary" :disabled="!importFile || !importForm.productId || !importForm.projectId" :loading="importSubmitting" @click="submitBugImport">开始上传并解析</el-button>
         </div>
       </div>
@@ -492,8 +492,8 @@ export default {
     setImportFile(file) {
       if (!file) return
       const lowerName = String(file.name || '').toLowerCase()
-      if (!lowerName.endsWith('.xls') && !lowerName.endsWith('.xlsx')) {
-        this.$message.warning('仅支持 .xlsx 和 .xls 文件')
+      if (!lowerName.endsWith('.xlsx') && !lowerName.endsWith('.csv')) {
+        this.$message.warning('仅支持 .xlsx / .csv 文件')
         return
       }
       if (file.size > 20 * 1024 * 1024) {
@@ -894,7 +894,7 @@ export default {
 }
 
 .bug-import-dropzone:hover {
-  border-color: #1e40af;
+  border-color: #409eff;
   background: #f5f9ff;
 }
 
@@ -904,7 +904,7 @@ export default {
 }
 
 .link-text {
-  color: #1e40af;
+  color: #409eff;
   cursor: pointer;
   margin: 0 2px;
 }

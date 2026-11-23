@@ -1,5 +1,8 @@
 # encoding: UTF-8
+import csv
+import io
 import os
+import re
 import uuid
 from datetime import datetime
 from flask import current_app, g
@@ -324,12 +327,7 @@ class BugController(BaseCrudController):
             return 0, 'content 为必传参数'
         return BugService.add_comment(self.session, bug_id, content, user_id)
 
-    def bug_import(self, file_path, project_id, product_id=None):
-        try:
-            from openpyxl import load_workbook
-        except ImportError:
-            return 0, '请先安装 openpyxl 依赖'
-
+    def bug_import(self, file_path, project_id, product_id=None, current_user_id=None):
         if not os.path.exists(file_path):
             return 0, '文件不存在'
         if not project_id:
@@ -350,61 +348,113 @@ class BugController(BaseCrudController):
         if not product_id_int:
             return 0, '项目未关联产品，无法导入 Bug'
 
-        wb = load_workbook(file_path)
-        sheet = wb.active
-        headers = {}
-        for col in range(1, sheet.max_column + 1):
-            header = self._cell_text(sheet, 1, col)
-            if header:
-                headers[header] = col
+        table, err = self._load_bug_import_table(file_path)
+        if err:
+            return 0, err
+        headers = table['headers']
+        rows = table['rows']
 
+        # 平台模板(标题) + 禅道导出(Bug标题) 均支持
         title_col = self._header_col(headers, '标题', 'Bug标题', 'bug标题', 'title')
-        if not title_col:
-            return 0, '缺少必要列: 标题'
+        if title_col is None:
+            return 0, '缺少必要列: 标题 / Bug标题'
 
+        is_zentao = self._is_zentao_bug_headers(headers)
         module_map = self._build_module_name_map(project_id_int)
         user_map = self._build_user_name_map()
-        current_user_id = getattr(g, 'current_user_id', None)
+        if current_user_id in (None, ''):
+            current_user_id = getattr(g, 'current_user_id', None)
         success_count = 0
         fail_count = 0
         fail_messages = []
 
-        for row in range(2, sheet.max_row + 1):
+        for row_no, values in rows:
             try:
-                title = self._cell_text(sheet, row, title_col)
+                title = self._value_by_headers(headers, values, '标题', 'Bug标题', 'bug标题', 'title')
                 if not title:
-                    if not self._row_has_value(sheet, row):
+                    if not self._row_values_have_value(values):
                         continue
                     fail_count += 1
-                    fail_messages.append(f'第{row}行：标题为空')
+                    fail_messages.append(f'第{row_no}行：标题为空')
                     continue
 
-                reporter_id = self._parse_user_id(self._cell_by_headers(sheet, headers, row, '创建人', '报告人', 'reporter'), user_map) or current_user_id
+                reporter_id = self._parse_user_id(
+                    self._value_by_headers(
+                        headers, values, '创建人', '由谁创建', '报告人', '反馈者', 'reporter'
+                    ),
+                    user_map,
+                ) or current_user_id
                 if not reporter_id:
                     fail_count += 1
-                    fail_messages.append(f'第{row}行：创建人为空，且当前登录用户不存在')
+                    fail_messages.append(f'第{row_no}行：创建人为空，且当前登录用户不存在')
                     continue
+
+                steps = self._value_by_headers(
+                    headers, values, '复现步骤', '重现步骤', '步骤', 'steps'
+                )
+                description = self._value_by_headers(
+                    headers, values, '描述', '问题描述', 'description', '关键词'
+                )
+                if not description and steps:
+                    description = steps
+
+                env = self._value_by_headers(headers, values, '环境', '测试环境', 'environment')
+                if not env:
+                    os_name = self._value_by_headers(headers, values, '操作系统')
+                    browser = self._value_by_headers(headers, values, '浏览器')
+                    env = ' / '.join([x for x in (os_name, browser) if x])
+
+                resolve_version = self._clean_zentao_label(
+                    self._value_by_headers(headers, values, '解决版本', '修复版本', 'resolve_version')
+                )
+                module_raw = self._clean_zentao_label(
+                    self._value_by_headers(headers, values, '模块', '所属模块')
+                )
 
                 bug_key = BugService.generate_bug_key(self.session)
                 bug = Bug(
                     bug_key=bug_key,
                     title=title[:256],
-                    description=self._cell_by_headers(sheet, headers, row, '描述', '问题描述', 'description'),
-                    bug_type=self._parse_enum(self._cell_by_headers(sheet, headers, row, '类型', 'Bug类型', 'bug_type'), {'功能': 1, '性能': 2, '安全': 3, '接口': 4}, 1),
-                    severity=self._parse_enum(self._cell_by_headers(sheet, headers, row, '严重程度', '严重级别', 'severity'), {'致命': 0, '严重': 1, '一般': 2, '轻微': 3}, 2),
-                    priority=self._parse_enum(self._cell_by_headers(sheet, headers, row, '优先级', 'priority'), {'P0': 0, 'P1': 1, 'P2': 2, 'P3': 3}, 2),
-                    status=self._parse_enum(self._cell_by_headers(sheet, headers, row, '状态', 'status'), {'新建': 0, '待处理': 0, '处理中': 1, '已解决': 2, '已关闭': 3, '重新打开': 4}, 0),
-                    assignee_id=self._parse_user_id(self._cell_by_headers(sheet, headers, row, '当前指派', '指派给', '处理人', 'assignee'), user_map),
+                    description=description or None,
+                    bug_type=self._parse_bug_type(
+                        self._value_by_headers(headers, values, '类型', 'Bug类型', 'bug_type')
+                    ),
+                    severity=self._parse_severity(
+                        self._value_by_headers(headers, values, '严重程度', '严重级别', 'severity'),
+                        is_zentao=is_zentao,
+                    ),
+                    priority=self._parse_priority(
+                        self._value_by_headers(headers, values, '优先级', 'priority'),
+                        is_zentao=is_zentao,
+                    ),
+                    status=self._parse_status(
+                        self._value_by_headers(headers, values, '状态', 'Bug状态', 'status')
+                    ),
+                    assignee_id=self._parse_user_id(
+                        self._value_by_headers(
+                            headers, values, '当前指派', '指派给', '处理人', 'assignee'
+                        ),
+                        user_map,
+                    ),
                     reporter_id=reporter_id,
                     product_id=product_id_int,
                     project_id=project_id_int,
-                    module_id=self._parse_module_id(self._cell_by_headers(sheet, headers, row, '模块', '所属模块'), module_map),
-                    environment=self._cell_by_headers(sheet, headers, row, '环境', '测试环境', 'environment')[:64] or None,
-                    steps=self._cell_by_headers(sheet, headers, row, '复现步骤', '步骤', 'steps'),
-                    solution=self._cell_by_headers(sheet, headers, row, '解决方案', 'solution'),
-                    resolve_version=self._cell_by_headers(sheet, headers, row, '解决版本', '修复版本', 'resolve_version')[:64] or None,
-                    resolved_by=self._parse_user_id(self._cell_by_headers(sheet, headers, row, '解决人', 'resolved_by'), user_map),
-                    reproduce_rate=self._parse_enum(self._cell_by_headers(sheet, headers, row, '复现率', 'reproduce_rate'), {'必现': 0, '高': 1, '偶现': 2, '低': 3, '无法复现': 4}, None),
+                    module_id=self._parse_module_id(module_raw, module_map),
+                    environment=(env[:64] if env else None),
+                    steps=steps or None,
+                    solution=self._value_by_headers(headers, values, '解决方案', 'solution') or None,
+                    resolve_version=(resolve_version[:64] if resolve_version else None),
+                    resolved_by=self._parse_user_id(
+                        self._value_by_headers(
+                            headers, values, '解决人', '解决者', 'resolved_by'
+                        ),
+                        user_map,
+                    ),
+                    reproduce_rate=self._parse_enum(
+                        self._value_by_headers(headers, values, '复现率', 'reproduce_rate'),
+                        {'必现': 1, '偶现': 2, '仅一次': 3, '难重现': 4, '高': 1, '低': 3, '无法复现': 4},
+                        None,
+                    ),
                     is_delete=0
                 )
                 self.session.add(bug)
@@ -412,7 +462,7 @@ class BugController(BaseCrudController):
                 success_count += 1
             except Exception as e:
                 fail_count += 1
-                fail_messages.append(f'第{row}行：导入失败 - {str(e)}')
+                fail_messages.append(f'第{row_no}行：导入失败 - {str(e)}')
 
         try:
             self.session.commit()
@@ -426,10 +476,97 @@ class BugController(BaseCrudController):
             self.session.rollback()
             return 0, f'提交失败：{str(e)}'
 
+    def _load_bug_import_table(self, file_path):
+        lower = str(file_path or '').lower()
+        if lower.endswith('.csv'):
+            return self._read_bug_import_csv(file_path)
+        if lower.endswith('.xlsx'):
+            return self._read_bug_import_xlsx(file_path)
+        return None, '仅支持 xlsx / csv 文件'
+
+    def _read_bug_import_xlsx(self, file_path):
+        try:
+            from openpyxl import load_workbook
+        except ImportError:
+            return None, '请先安装 openpyxl 依赖'
+
+        wb = load_workbook(file_path, data_only=True)
+        sheet = wb.active
+        headers = {}
+        max_col = sheet.max_column or 0
+        for col in range(1, max_col + 1):
+            header = self._normalize_cell_text(sheet.cell(row=1, column=col).value)
+            if header:
+                headers[header] = col - 1
+
+        rows = []
+        for row in range(2, (sheet.max_row or 1) + 1):
+            values = [
+                self._normalize_cell_text(sheet.cell(row=row, column=col).value)
+                for col in range(1, max_col + 1)
+            ]
+            rows.append((row, values))
+        return {'headers': headers, 'rows': rows}, None
+
+    def _read_bug_import_csv(self, file_path):
+        raw = None
+        for encoding in ('utf-8-sig', 'utf-8', 'gbk', 'gb2312'):
+            try:
+                with open(file_path, 'r', encoding=encoding, newline='') as fp:
+                    raw = fp.read()
+                break
+            except UnicodeDecodeError:
+                continue
+        if raw is None:
+            return None, 'CSV 编码无法识别，请使用 UTF-8 或 GBK'
+
+        # 禅道导出多为标准逗号分隔且含多行单元格，优先 excel 方言，失败再 sniff
+        dialect = csv.excel
+        sample = raw[:8192]
+        if 'Bug标题' not in sample and 'Bug编号' not in sample:
+            try:
+                dialect = csv.Sniffer().sniff(sample, delimiters=',\t;')
+            except csv.Error:
+                dialect = csv.excel
+
+        reader = csv.reader(io.StringIO(raw), dialect)
+        try:
+            header_row = next(reader)
+        except StopIteration:
+            return None, 'CSV 文件为空'
+
+        headers = {}
+        for idx, cell in enumerate(header_row):
+            header = self._normalize_cell_text(cell)
+            if header:
+                headers[header] = idx
+
+        rows = []
+        for offset, row in enumerate(reader, start=2):
+            values = [self._normalize_cell_text(cell) for cell in row]
+            width = max(len(header_row), len(values))
+            if len(values) < width:
+                values.extend([''] * (width - len(values)))
+            rows.append((offset, values))
+        return {'headers': headers, 'rows': rows}, None
+
     @staticmethod
-    def _cell_text(sheet, row, col):
-        value = sheet.cell(row=row, column=col).value
+    def _normalize_cell_text(value):
         return str(value).strip() if value not in (None, '') else ''
+
+    @staticmethod
+    def _is_zentao_bug_headers(headers):
+        keys = set(headers or {})
+        return ('Bug编号' in keys) or ('重现步骤' in keys) or ('由谁创建' in keys and 'Bug标题' in keys)
+
+    @staticmethod
+    def _clean_zentao_label(value):
+        text = str(value or '').strip()
+        if not text:
+            return ''
+        # joymeet(#9) / 主干(#trunk) → joymeet / 主干
+        text = re.sub(r'\(#.*?\)', '', text).strip()
+        return text
 
     @staticmethod
     def _header_col(headers, *names):
@@ -438,16 +575,86 @@ class BugController(BaseCrudController):
                 return headers[name]
         return None
 
-    def _cell_by_headers(self, sheet, headers, row, *names):
+    def _value_by_headers(self, headers, values, *names):
         col = self._header_col(headers, *names)
-        return self._cell_text(sheet, row, col) if col else ''
+        if col is None or col < 0 or col >= len(values):
+            return ''
+        return values[col] or ''
 
     @staticmethod
-    def _row_has_value(sheet, row):
-        for col in range(1, sheet.max_column + 1):
-            if sheet.cell(row=row, column=col).value not in (None, ''):
-                return True
-        return False
+    def _row_values_have_value(values):
+        return any(v not in (None, '') for v in (values or []))
+
+    def _parse_bug_type(self, value):
+        mapping = {
+            '功能': 1, '功能缺陷': 1, '代码错误': 1,
+            'UI问题': 2, 'UI': 2,
+            '性能': 3, '性能问题': 3,
+            '安全': 4, '安全漏洞': 4,
+            '兼容性问题': 5, '兼容性': 5,
+            '前端bug': 6, '前端代码错误': 6, '前端': 6,
+            '后端bug': 7, '后端代码错误': 7, '后端': 7, '接口': 7,
+            '配置问题': 8, '配置': 8,
+            '产品设计缺陷': 9, '设计如此': 9, '设计缺陷': 9,
+            '产品优化': 10, '优化': 10,
+            '其他': 11,
+        }
+        return self._parse_enum(value, mapping, 1)
+
+    def _parse_severity(self, value, is_zentao=False):
+        # 与前端 SEVERITY_MAP 对齐：1致命 2严重 3中等 4轻微；禅道同为 1-4
+        mapping = {
+            '致命': 1, '严重': 2, '中等': 3, '一般': 3, '轻微': 4, '提示': 4,
+        }
+        text = str(value or '').strip()
+        if not text:
+            return 3
+        if text in mapping:
+            return mapping[text]
+        if text.isdigit():
+            num = int(text)
+            if is_zentao and 1 <= num <= 4:
+                return num
+            if 1 <= num <= 4:
+                return num
+            if 0 <= num <= 3:
+                return num + 1
+        return 3
+
+    def _parse_priority(self, value, is_zentao=False):
+        # 与前端 PRIORITY_MAP 对齐：1高 2中 3低
+        mapping = {
+            '高': 1, '中': 2, '低': 3,
+            'P0': 1, 'P1': 1, 'P2': 2, 'P3': 3,
+            '紧急': 1, '最高': 1,
+        }
+        text = str(value or '').strip()
+        if not text:
+            return 2
+        upper = text.upper()
+        if text in mapping:
+            return mapping[text]
+        if upper in mapping:
+            return mapping[upper]
+        if text.isdigit():
+            num = int(text)
+            if is_zentao:
+                # 禅道 1最高 2高 3中 4低 → 平台 1/1/2/3
+                return {1: 1, 2: 1, 3: 2, 4: 3}.get(num, 2)
+            if 1 <= num <= 3:
+                return num
+            if 0 <= num <= 3:
+                return {0: 1, 1: 1, 2: 2, 3: 3}.get(num, 2)
+        return 2
+
+    def _parse_status(self, value):
+        # 与前端 STATUS_MAP 对齐
+        mapping = {
+            '新建': 0, '待处理': 1, '进行中': 2, '处理中': 2,
+            '已解决': 3, '已关闭': 4, '已拒绝': 5, '重新打开': 1,
+            '激活': 1, 'active': 1, 'closed': 4, 'resolved': 3,
+        }
+        return self._parse_enum(value, mapping, 0)
 
     def _build_module_name_map(self, project_id):
         modules = self.session.query(Module).filter(Module.project_id == project_id, Module.is_delete == 0).all()
@@ -489,14 +696,31 @@ class BugController(BaseCrudController):
         text = str(value or '').strip()
         if not text:
             return None
-        return user_map.get(text) or (int(text) if text.isdigit() else None)
+        lower = text.lower()
+        if lower in ('closed', 'active', 'system', 'guest'):
+            return None
+        if text in user_map:
+            return user_map[text]
+        # 禅道常见「姓名-角色」
+        if '-' in text:
+            base = text.split('-', 1)[0].strip()
+            if base and base in user_map:
+                return user_map[base]
+        if text.isdigit():
+            return int(text)
+        return None
 
     @staticmethod
     def _parse_module_id(value, module_map):
         text = str(value or '').strip().strip('/')
         if not text:
             return None
-        return module_map.get(text) or (int(text) if text.isdigit() else None)
+        if text in module_map:
+            return module_map[text]
+        cleaned = re.sub(r'\(#.*?\)', '', text).strip().strip('/')
+        if cleaned and cleaned in module_map:
+            return module_map[cleaned]
+        return int(text) if text.isdigit() else None
 
     def bug_stats(self):
         product_id = self._get(self.req_data, 'productId', 'product_id')

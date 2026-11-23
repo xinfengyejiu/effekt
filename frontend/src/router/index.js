@@ -21,6 +21,12 @@ export default new Router({
       component: (resolve) => require(['@/components/User/Register'], resolve)
     },
     {
+      path: '/share/p/:token',
+      name: 'DocSharePublicPost',
+      component: (resolve) => require(['@/components/DocShare/PublicPost'], resolve),
+      meta: { noAuth: true }
+    },
+    {
       path: '/CreateData',
       name: 'home',
       component: (resolve) => require(['@/components/Home'], resolve),
@@ -93,6 +99,13 @@ export default new Router({
           name: 'AiPlatform',
           components: {
             Manage: (resolve) => require(['@/components/TestPlatform/AI/AiPlatform'], resolve)
+          }
+        },
+        {
+          path: '/test-platform/ai-platform/flow-studio',
+          name: 'FlowStudio',
+          components: {
+            Manage: (resolve) => require(['@/components/TestPlatform/AI/FlowStudio'], resolve)
           }
         },
         {
@@ -201,6 +214,20 @@ export default new Router({
           }
         },
         {
+          path: '/test-platform/case/ui-record',
+          name: 'UiRecordStudio',
+          components: {
+            Manage: (resolve) => require(['@/components/TestPlatform/Case/UiRecordStudio'], resolve)
+          }
+        },
+        {
+          path: '/test-platform/case/api-auto',
+          name: 'ApiAutoStudio',
+          components: {
+            Manage: (resolve) => require(['@/components/TestPlatform/Case/ApiAutoStudio'], resolve)
+          }
+        },
+        {
           path: '/test-platform/plan',
           name: 'PlanList',
           components: {
@@ -300,6 +327,27 @@ export default new Router({
           name: 'PerformanceMachinePool',
           components: {
             Manage: (resolve) => require(['@/components/Performance/MachinePool'], resolve)
+          }
+        },
+        {
+          path: '/performance/monitor-sources',
+          name: 'PerformanceMonitorSources',
+          components: {
+            Manage: (resolve) => require(['@/components/Performance/MonitorSourceList'], resolve)
+          }
+        },
+        {
+          path: '/performance/server-monitor',
+          name: 'PerformanceServerMonitor',
+          components: {
+            Manage: (resolve) => require(['@/components/Performance/ServerMonitor'], resolve)
+          }
+        },
+        {
+          path: '/performance/cache-monitor',
+          name: 'PerformanceCacheMonitor',
+          components: {
+            Manage: (resolve) => require(['@/components/Performance/CacheMonitor'], resolve)
           }
         },
         {
@@ -431,6 +479,66 @@ export default new Router({
           name: 'InspectionReports',
           components: {
             Manage: (resolve) => require(['@/components/Inspection/Report'], resolve)
+          }
+        },
+        {
+          path: '/doc-share',
+          redirect: '/doc-share/feed'
+        },
+        {
+          path: '/doc-share/feed',
+          name: 'DocShareFeed',
+          components: {
+            Manage: (resolve) => require(['@/components/DocShare/Feed'], resolve)
+          }
+        },
+        {
+          path: '/doc-share/mine',
+          name: 'DocShareMine',
+          components: {
+            Manage: (resolve) => require(['@/components/DocShare/Mine'], resolve)
+          }
+        },
+        {
+          path: '/doc-share/edit',
+          name: 'DocShareEditorCreate',
+          components: {
+            Manage: (resolve) => require(['@/components/DocShare/Editor'], resolve)
+          }
+        },
+        {
+          path: '/doc-share/edit/:id',
+          name: 'DocShareEditor',
+          components: {
+            Manage: (resolve) => require(['@/components/DocShare/Editor'], resolve)
+          }
+        },
+        {
+          path: '/doc-share/post/:id',
+          name: 'DocSharePostDetail',
+          components: {
+            Manage: (resolve) => require(['@/components/DocShare/PostDetail'], resolve)
+          }
+        },
+        {
+          path: '/doc-share/categories',
+          name: 'DocShareCategoryManage',
+          components: {
+            Manage: (resolve) => require(['@/components/DocShare/CategoryManage'], resolve)
+          }
+        },
+        {
+          path: '/ai-workbench',
+          name: 'AiWorkbench',
+          components: {
+            Manage: (resolve) => require(['@/components/AiWorkbench/Index'], resolve)
+          }
+        },
+        {
+          path: '/ai-workbench/s/:sessionId',
+          name: 'AiWorkbenchSession',
+          components: {
+            Manage: (resolve) => require(['@/components/AiWorkbench/Index'], resolve)
           }
         },
         {

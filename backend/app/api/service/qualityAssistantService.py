@@ -20,6 +20,7 @@ from app.api.model.contractModel import ContractFinding, ContractRun, ContractSu
 from app.api.model.inspectionModel import InspectionExecution
 from app.api.model.planModel import TestPlan
 from app.api.service.contractExecutionService import ContractExecutionService
+from app.api.service.projectQualityMetricsService import ProjectQualityMetricsService
 from app.api.service.qualityAssistantCatalog import (
     PLATFORM_MODULES, match_module, list_modules_by_group, module_route,
 )
@@ -42,6 +43,7 @@ INTENT_WHITELIST = {
     'ask_mobile_summary',
     'ask_performance_summary',
     'start_ai_case_gen',
+    'run_bound_workflow',
     'navigate_module',
     'navigate',
     'platform_overview',
@@ -54,6 +56,9 @@ EXAMPLES = [
     {'text': '昨晚巡检挂了什么？', 'intent': 'ask_inspection_failures'},
     {'text': '该跑哪包回归？', 'intent': 'recommend_regression_pack'},
     {'text': '提测前还缺什么？', 'intent': 'precheck_release_or_test'},
+    {'text': '打开质量驾驶舱', 'intent': 'navigate_module'},
+    {'text': '用工作流生成用例', 'intent': 'run_bound_workflow'},
+    {'text': '跑提测检查工作流', 'intent': 'run_bound_workflow'},
     {'text': '当前项目有多少未关闭 Bug？', 'intent': 'ask_bug_summary'},
     {'text': '帮我用最新代码PRD全自动生成用例', 'intent': 'start_ai_case_gen'},
     {'text': '本项目 AI 用例改写率怎么样？', 'intent': 'ask_ai_case_rewrite_rate'},
@@ -160,6 +165,11 @@ class QualityAssistantService(object):
         else:
             answer, tool_trace = QualityAssistantService._dispatch(db, intent, slots, message, user)
 
+        # 答复底部可折叠 tool_trace（演示「没胡编」）
+        if isinstance(answer, dict):
+            answer = dict(answer)
+            answer['tool_trace'] = tool_trace or []
+
         QualityAssistantDao.create_message(db, {
             'session_id': sess.id,
             'role': 'assistant',
@@ -190,6 +200,51 @@ class QualityAssistantService(object):
         action_type = body.get('type') or body.get('action_type')
         payload = body.get('payload') if isinstance(body.get('payload'), dict) else {}
         user_id = user.get('user_id')
+
+        if action_type == 'run_feature_workflow':
+            from app.api.service.flowExecutorService import FlowExecutorService
+            flow_id = payload.get('flow_id') or payload.get('flowId')
+            project_id = payload.get('project_id') or payload.get('projectId')
+            if not flow_id:
+                return None, '缺少 flow_id'
+            input_payload = payload.get('input') or payload.get('inputPayload') or {}
+            if not isinstance(input_payload, dict):
+                input_payload = {}
+            else:
+                input_payload = dict(input_payload)
+            if project_id and 'projectId' not in input_payload:
+                input_payload['projectId'] = project_id
+            data, err = FlowExecutorService.start_execution(
+                db, flow_id=flow_id, input_payload=input_payload, user=user,
+            )
+            if err:
+                return None, err
+            answer = QualityAssistantService._compose_text(
+                intent='run_bound_workflow',
+                answer_text='工作流已触发，状态={}，executionId={}。'.format(
+                    data.get('status'), data.get('executionId')
+                ),
+                confidence=0.92,
+                actions=[{
+                    'type': 'navigate',
+                    'label': '打开 Flow Studio',
+                    'route': '/test-platform/ai-platform/flow-studio?flowId={}&projectId={}'.format(
+                        flow_id, project_id or ''
+                    ),
+                }],
+            )
+            session_id = body.get('session_id')
+            if session_id:
+                QualityAssistantDao.create_message(db, {
+                    'session_id': int(session_id),
+                    'role': 'assistant',
+                    'content': answer['answer_text'],
+                    'intent': 'run_bound_workflow',
+                    'tool_trace': [{'tool': 'run_feature_workflow', 'ok': True, 'executionId': data.get('executionId')}],
+                    'answer_payload': answer,
+                })
+                db.commit()
+            return {'action_type': action_type, 'result': data, 'answer': answer}, ''
 
         if action_type == 'run_contract_suite':
             suite_id = payload.get('suite_id') or body.get('suite_id')
@@ -282,7 +337,10 @@ class QualityAssistantService(object):
     def _message_to_dict(msg):
         d = msg.to_dict()
         if isinstance(d.get('answer_payload'), dict):
-            d['answer'] = d['answer_payload']
+            answer = dict(d['answer_payload'])
+            if 'tool_trace' not in answer and d.get('tool_trace') is not None:
+                answer['tool_trace'] = d.get('tool_trace')
+            d['answer'] = answer
         return d
 
     # ── Intent ──────────────────────────────────────────────────
@@ -340,6 +398,16 @@ class QualityAssistantService(object):
 
         if re.search(r'(你能做|你会什么|帮助|help|能做什么)', raw, re.I):
             return {'intent': 'small_talk_or_help', 'slots': {}}
+
+        if re.search(r'工作流.*(生成用例|用例)|用工作流生成|跑.*工作流|工作流方式', raw, re.I):
+            feature = 'case.ai_generate'
+            if re.search(r'提测|检查单|release', raw, re.I):
+                feature = 'quality.release_checklist'
+            elif re.search(r'巡检', raw, re.I):
+                feature = 'inspection.analyze'
+            elif re.search(r'评审', raw, re.I):
+                feature = 'ai.review'
+            return {'intent': 'run_bound_workflow', 'slots': {'feature_key': feature}}
 
         # AI 生成用例须先于「用例统计」，避免「生成测试用例」落到 ask_case_summary
         if re.search(
@@ -489,6 +557,7 @@ class QualityAssistantService(object):
             'ask_mobile_summary': QualityAssistantService._tool_mobile_summary,
             'ask_performance_summary': QualityAssistantService._tool_performance_summary,
             'start_ai_case_gen': QualityAssistantService._tool_start_ai_case_gen,
+            'run_bound_workflow': QualityAssistantService._tool_run_bound_workflow,
             'navigate_module': QualityAssistantService._tool_navigate_module,
             'navigate': QualityAssistantService._tool_navigate,
             'platform_overview': QualityAssistantService._tool_platform_overview,
@@ -856,6 +925,11 @@ class QualityAssistantService(object):
         actions = [
             {'type': 'navigate', 'label': '打开契约套件', 'route': '/contract/suites'},
             {'type': 'navigate', 'label': '打开测试计划', 'route': '/test-platform/plan?projectId={}'.format(project_id)},
+            {
+                'type': 'navigate',
+                'label': '打开精准推荐',
+                'route': '/precise/analysis?projectId={}'.format(project_id),
+            },
         ]
         for sid in list(suite_map.keys())[:2]:
             actions.append({
@@ -881,85 +955,102 @@ class QualityAssistantService(object):
                 intent='precheck_release_or_test', answer_text=err, confidence=0.4,
             ), [{'tool': 'precheck', 'error': err}]
 
-        start, end, tr = QualityAssistantService._time_window(
-            dict(slots, time_range=slots.get('time_range') or 'last_24h')
-        )
-        br = db.query(func.coalesce(func.sum(ContractRun.breaking_count), 0)).filter(
-            ContractRun.project_id == project_id,
-            ContractRun.created_time >= start,
-            ContractRun.created_time <= end,
-        ).scalar()
-        br = int(br or 0)
+        tr = slots.get('time_range') or 'last_24h'
+        metrics = ProjectQualityMetricsService.collect(db, project_id, time_range=tr)
+        cl = metrics.get('checklist') or {}
+        cards = metrics.get('cards') or {}
 
-        red = db.query(func.count(InspectionExecution.id)).filter(
-            InspectionExecution.project_id == project_id,
-            InspectionExecution.created_time >= start,
-            InspectionExecution.status.in_([3, 4, 5]),
-        ).scalar()
-        red = int(red or 0)
-
-        must_plans = db.query(TestPlan).filter(
-            TestPlan.project_id == project_id,
-            TestPlan.is_delete == 0,
-            or_(TestPlan.name.ilike('%必跑%'), TestPlan.name.ilike('%冒烟%')),
-        ).limit(5).all()
-
-        blockers = []
-        warnings = []
-        passed = []
-
-        if br > 0:
-            blockers.append('契约 breaking 计数 {}（近 {}）'.format(br, QualityAssistantService._tr_label(tr)))
-        else:
-            passed.append('近 {} 无契约 breaking'.format(QualityAssistantService._tr_label(tr)))
-
-        if red > 0:
-            blockers.append('巡检失败/异常 {} 次'.format(red))
-        else:
-            passed.append('近 {} 无巡检失败/异常'.format(QualityAssistantService._tr_label(tr)))
-
-        if must_plans:
-            for p in must_plans:
-                if int(p.status or 0) == 2:  # 失败? plan status: 0草稿1进行中2已完成3归档4通过 — 无法精确知最近执行，作警告
-                    warnings.append('计划「{}」请确认最近一轮已通过'.format(p.name))
-                else:
-                    warnings.append('必跑/冒烟计划「{}」当前状态={}'.format(p.name, p.status))
-        else:
-            warnings.append('未配置名称含「必跑/冒烟」的计划，已跳过计划门禁')
-
-        if blockers:
-            text = '提测前检查：存在 {} 个阻塞项。'.format(len(blockers))
-        elif warnings:
-            text = '提测前检查：无硬性阻塞，但有 {} 个警告项需确认。'.format(len(warnings))
-        else:
-            text = '提测前检查：当前窗内门禁项均已通过。'
-
-        lines = []
-        for x in blockers:
-            lines.append('阻塞：' + x)
-        for x in warnings:
-            lines.append('警告：' + x)
-        for x in passed:
+        lines = [cl.get('summaryText') or '提测前检查完成。', '结论：{}'.format(cl.get('conclusion') or '-')]
+        for x in cl.get('blockers') or []:
+            lines.append('阻断：' + x)
+        for x in cl.get('warnings') or []:
+            lines.append('风险：' + x)
+        for x in cl.get('passed') or []:
             lines.append('通过：' + x)
-        text = text + '\n' + '\n'.join(lines)
+        lines.append('健康分 {}（{}）'.format(metrics.get('healthScore'), metrics.get('healthLevel')))
+        text = '\n'.join(lines)
+
+        citations = []
+        for ev in cl.get('evidence') or []:
+            citations.append({
+                'type': 'precheck_evidence',
+                'id': ev.get('key'),
+                'title': '{} · {}'.format(ev.get('title'), ev.get('summary')),
+                'route': ev.get('route'),
+                'highlights': [str(ev.get('value'))],
+            })
+        citations.append({
+            'type': 'dashboard',
+            'id': project_id,
+            'title': '项目质量驾驶舱',
+            'route': metrics.get('dashboardRoute'),
+            'highlights': ['健康分 {}'.format(metrics.get('healthScore'))],
+        })
+
+        actions = [
+            {
+                'type': 'navigate',
+                'label': '打开质量驾驶舱',
+                'route': metrics.get('dashboardRoute'),
+            },
+            {
+                'type': 'navigate',
+                'label': '打开提测检查单',
+                'route': '/test-platform/project/detail?projectId={}&tab=checklist'.format(project_id),
+            },
+        ]
+        contract = cards.get('contract') or {}
+        if contract.get('suiteId'):
+            actions.append({
+                'type': 'run_contract_suite',
+                'label': '执行契约套件 #{}'.format(contract.get('suiteId')),
+                'payload': {'suite_id': contract.get('suiteId')},
+                'confirm': True,
+            })
+        else:
+            actions.append({
+                'type': 'navigate',
+                'label': '查看契约执行',
+                'route': contract.get('route') or '/contract/runs?project_id={}'.format(project_id),
+            })
+        inspection = cards.get('inspection') or {}
+        actions.append({
+            'type': 'navigate',
+            'label': '打开巡检失败详情',
+            'route': inspection.get('route') or '/inspection/executions',
+        })
+        actions.append({
+            'type': 'navigate',
+            'label': '打开回归/计划',
+            'route': '/test-platform/plan?projectId={}'.format(project_id),
+        })
+        actions.append({
+            'type': 'navigate',
+            'label': '打开未关闭 Bug',
+            'route': (cards.get('bugs') or {}).get('route') or '/bug/list?projectId={}'.format(project_id),
+        })
+        actions.append({
+            'type': 'navigate',
+            'label': '打开用例列表',
+            'route': (cards.get('cases') or {}).get('route') or '/test-platform/case?projectId={}'.format(project_id),
+        })
 
         return QualityAssistantService._compose_text(
             intent='precheck_release_or_test',
             answer_text=text,
-            confidence=0.87,
-            citations=[{
-                'type': 'precheck',
-                'id': project_id,
-                'title': '提测前门禁',
-                'route': '/contract/runs?project_id={}'.format(project_id),
-                'highlights': blockers[:3] or passed[:2],
-            }],
-            actions=[
-                {'type': 'navigate', 'label': '查看契约执行', 'route': '/contract/runs?project_id={}'.format(project_id)},
-                {'type': 'navigate', 'label': '查看巡检执行', 'route': '/inspection/executions'},
-            ],
-            suggestions=['今天哪些 breaking？', '该跑哪包回归？'],
-        ), [{'tool': 'precheck', 'blockers': blockers, 'warnings': warnings, 'passed': passed}]
+            confidence=0.9,
+            citations=citations[:8],
+            actions=actions[:8],
+            suggestions=['今天哪些 breaking？', '该跑哪包回归？', '打开质量驾驶舱'],
+        ), [{
+            'tool': 'precheck',
+            'source': 'ProjectQualityMetricsService',
+            'conclusion': cl.get('conclusion'),
+            'blockers': cl.get('blockers') or [],
+            'warnings': cl.get('warnings') or [],
+            'passed': cl.get('passed') or [],
+            'healthScore': metrics.get('healthScore'),
+        }]
 
     @staticmethod
     def _tool_run_suite_suggest(db, slots, message, user):
@@ -1527,6 +1618,68 @@ class QualityAssistantService(object):
             'productId': int(product_id) if product_id not in (None, '') else None,
             'projectId': int(project_id),
         }
+
+    @staticmethod
+    def _tool_run_bound_workflow(db, slots, message, user):
+        project_id, err = QualityAssistantService._require_project(slots)
+        if err:
+            return QualityAssistantService._compose_text(
+                intent='run_bound_workflow', answer_text=err, confidence=0.4,
+            ), [{'tool': 'run_bound_workflow', 'error': err}]
+        feature_key = slots.get('feature_key') or 'case.ai_generate'
+        from app.api.service.flowBindingService import FlowBindingService
+        binding, berr = FlowBindingService.get_binding(db, project_id, feature_key)
+        if berr:
+            return QualityAssistantService._compose_text(
+                intent='run_bound_workflow', answer_text=berr, confidence=0.4,
+            ), [{'tool': 'run_bound_workflow', 'error': berr}]
+        if not binding.get('bound'):
+            return QualityAssistantService._compose_text(
+                intent='run_bound_workflow',
+                answer_text='项目尚未绑定功能「{}」的工作流。请到 AI 中枢 Flow Studio 安装模板并绑定。'.format(feature_key),
+                confidence=0.75,
+                actions=[{
+                    'type': 'navigate',
+                    'label': '打开 Flow Studio',
+                    'route': '/test-platform/ai-platform/flow-studio?projectId={}'.format(project_id),
+                }],
+                suggestions=['提测前还缺什么？', '帮我用最新代码PRD全自动生成用例'],
+            ), [{'tool': 'run_bound_workflow', 'bound': False, 'feature_key': feature_key}]
+
+        route = '/test-platform/case?projectId={}&tab=ai-case-import&generationMode=workflow'.format(project_id)
+        if feature_key == 'quality.release_checklist':
+            route = '/test-platform/project/detail?projectId={}&tab=checklist'.format(project_id)
+        actions = [
+            {
+                'type': 'run_feature_workflow',
+                'label': '确认执行工作流「{}」'.format(binding.get('flowName') or binding.get('flowId')),
+                'payload': {
+                    'flow_id': binding.get('flowId'),
+                    'feature_key': feature_key,
+                    'project_id': project_id,
+                },
+                'confirm': True,
+            },
+            {'type': 'navigate', 'label': '打开业务入口', 'route': route},
+        ]
+        return QualityAssistantService._compose_text(
+            intent='run_bound_workflow',
+            answer_text='已找到绑定工作流「{}」(#{})，功能键 {}。写操作请点下方确认执行。'.format(
+                binding.get('flowName') or '-', binding.get('flowId'), feature_key
+            ),
+            confidence=0.9,
+            citations=[{
+                'type': 'workflow',
+                'id': binding.get('flowId'),
+                'title': binding.get('flowName') or 'bound flow',
+                'route': '/test-platform/ai-platform/flow-studio?flowId={}&projectId={}'.format(
+                    binding.get('flowId'), project_id
+                ),
+                'highlights': [feature_key],
+            }],
+            actions=actions,
+            suggestions=['提测前还缺什么？', '打开质量驾驶舱'],
+        ), [{'tool': 'run_bound_workflow', 'bound': True, 'flow_id': binding.get('flowId'), 'feature_key': feature_key}]
 
     @staticmethod
     def _tool_start_ai_case_gen(db, slots, message, user):

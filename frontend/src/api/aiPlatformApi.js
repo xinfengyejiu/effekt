@@ -37,8 +37,22 @@ export function createAiFlow(data) { return post('/ai/flow/create', data) }
 export function updateAiFlow(data) { return post('/ai/flow/update', data) }
 export function deleteAiFlow(data) { return post('/ai/flow/delete', data) }
 export function executeAiFlow(data) { return post('/ai/flow/execute', data) }
+export function resumeAiFlowExecution(data) { return post('/ai/flow/execution/resume', data) }
+export function cancelAiFlowExecution(data) { return post('/ai/flow/execution/cancel', data) }
+export function validateAiFlow(data) { return post('/ai/flow/validate', data) }
 export function getAiFlowExecutionList(params) { return get('/ai/flow/execution/list', params) }
 export function getAiFlowExecutionDetail(params) { return get('/ai/flow/execution/detail', params) }
+export function getAiFlowCapabilities(params) { return get('/ai/flow/capabilities', params) }
+export function getAiFlowFeatureKeys(params) { return get('/ai/flow/feature-keys', params) }
+export function getAiFlowBindingList(params) { return get('/ai/flow/binding/list', params) }
+export function getAiFlowBinding(params) { return get('/ai/flow/binding/get', params) }
+export function upsertAiFlowBinding(data) { return post('/ai/flow/binding/upsert', data) }
+export function deleteAiFlowBinding(data) { return post('/ai/flow/binding/delete', data) }
+export function getAiFlowTemplates(params) { return get('/ai/flow/templates', params) }
+export function installAiFlowTemplate(data) { return post('/ai/flow/templates/install', data) }
+export function copyAiFlow(data) { return post('/ai/flow/copy', data) }
+export function publishAiFlow(data) { return post('/ai/flow/publish', data) }
+export function getAiFlowVersions(params) { return get('/ai/flow/versions', params) }
 
 export function getAiTaskList(params) { return get('/ai/task/list', params) }
 export function getAiTaskDetail(params) { return get('/ai/task/detail', params) }

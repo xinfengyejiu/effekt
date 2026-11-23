@@ -1,5 +1,5 @@
 # encoding: UTF-8
-from sqlalchemy import BigInteger, Column, Integer, Numeric, String, TIMESTAMP, text
+from sqlalchemy import BigInteger, Column, Integer, Numeric, SmallInteger, String, TIMESTAMP, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.declarative import declarative_base
 
@@ -14,11 +14,14 @@ class UserAiPreference(Base):
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     user_id = Column(BigInteger, nullable=False)
+    name = Column(String(128), nullable=False, default='默认配置')
     provider = Column(String(64), nullable=False, default='')
     model = Column(String(128), nullable=False, default='')
+    image_model = Column(String(128), default='')
     api_base = Column(String(512))
     api_key = Column(String(512))
     use_custom = Column(Integer, nullable=False, default=0)
+    is_active = Column(SmallInteger, nullable=False, default=0)
     temperature = Column(Numeric(4, 2))
     max_tokens = Column(Integer)
     extra = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))

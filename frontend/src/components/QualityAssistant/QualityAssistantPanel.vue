@@ -115,7 +115,7 @@
                   v-for="(a, ai) in m.answer.actions"
                   :key="ai"
                   size="mini"
-                  :type="a.type === 'open_ai_case_wizard' || a.type === 'run_contract_suite' ? 'warning' : 'primary'"
+                  :type="a.type === 'open_ai_case_wizard' || a.type === 'run_contract_suite' || a.type === 'run_feature_workflow' ? 'warning' : 'primary'"
                   plain
                   @click="onAction(a)"
                 >{{ a.label }}</el-button>
@@ -130,6 +130,13 @@
                   @click="ask(s)"
                 >{{ s }}</el-tag>
               </div>
+              <details
+                v-if="m.answer && m.answer.tool_trace && m.answer.tool_trace.length"
+                class="qa-trace"
+              >
+                <summary>工具轨迹 {{ m.answer.tool_trace.length }}</summary>
+                <pre>{{ formatTrace(m.answer.tool_trace) }}</pre>
+              </details>
             </div>
           </div>
           <div v-if="loading" class="qa-msg qa-msg--assistant">
@@ -137,7 +144,16 @@
           </div>
         </div>
 
+        <div class="qa-quick" v-if="projectId">
+          <div class="qa-quick-label">一键动作</div>
+          <el-button size="mini" plain @click="ask('提测前还缺什么？')">提测检查</el-button>
+          <el-button size="mini" plain @click="ask('今天哪些 breaking？')">查 breaking</el-button>
+          <el-button size="mini" plain @click="goDashboard">质量驾驶舱</el-button>
+          <el-button size="mini" plain @click="ask('该跑哪包回归？')">回归建议</el-button>
+        </div>
+
         <div class="qa-examples">
+          <div class="qa-quick-label">推荐问法</div>
           <el-tag
             v-for="(ex, i) in examples"
             :key="i"
@@ -194,12 +210,12 @@ export default {
       messages: [],
       examples: [
         { text: '今天哪些 breaking？' },
-        { text: '帮我用最新代码PRD全自动生成用例' },
-        { text: '本项目 AI 用例改写率怎么样？' },
-        { text: '昨晚失败主要像环境还是用例？' },
+        { text: '提测前还缺什么？' },
+        { text: '打开质量驾驶舱' },
+        { text: '昨晚巡检挂了什么？' },
         { text: '当前项目有多少未关闭 Bug？' },
         { text: '该跑哪包回归？' },
-        { text: '打开精准测试' },
+        { text: '本项目 AI 用例改写率怎么样？' },
         { text: '平台都能做什么？' }
       ],
       productId: '',
@@ -577,6 +593,24 @@ export default {
           .finally(() => { this.loading = false })
         return
       }
+      if (action.type === 'run_feature_workflow') {
+        this.$confirm('确认执行绑定的工作流？可能包含写操作。', '二次确认', { type: 'warning' })
+          .then(() => {
+            this.loading = true
+            return executeQualityAssistantAction({
+              type: 'run_feature_workflow',
+              session_id: this.sessionId,
+              payload: action.payload || {}
+            })
+          })
+          .then(res => {
+            const data = (res && res.data) || res || {}
+            this.pushAssistantAnswer(data.answer, '已触发工作流')
+          })
+          .catch(() => {})
+          .finally(() => { this.loading = false })
+        return
+      }
       if (action.type === 'set_ai_case_run_mode') {
         this.loading = true
         executeQualityAssistantAction({
@@ -664,6 +698,20 @@ export default {
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/\n/g, '<br/>')
+    },
+    formatTrace (trace) {
+      try {
+        return JSON.stringify(trace, null, 2)
+      } catch (e) {
+        return String(trace)
+      }
+    },
+    goDashboard () {
+      if (!this.projectId) {
+        this.$message.warning('请先选择项目')
+        return
+      }
+      this.goRoute('/test-platform/project/detail?projectId=' + this.projectId + '&tab=quality')
     },
     scrollBottom () {
       const el = this.$refs.msgList
@@ -775,6 +823,19 @@ export default {
 .qa-citation-h { margin-top: 2px; color: #94a3b8; font-size: 11px; }
 .qa-actions { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
 .qa-suggestions,
+.qa-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 0 16px 8px;
+}
+.qa-quick-label {
+  width: 100%;
+  font-size: 12px;
+  color: #64748b;
+  margin-bottom: 2px;
+}
 .qa-examples {
   display: flex;
   flex-wrap: wrap;
@@ -783,6 +844,22 @@ export default {
 }
 .qa-suggestions { margin-top: 8px; padding: 0; }
 .qa-chip { cursor: pointer; }
+.qa-trace {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #64748b;
+}
+.qa-trace pre {
+  margin: 6px 0 0;
+  max-height: 140px;
+  overflow: auto;
+  background: #0f172a;
+  color: #cbd5e1;
+  padding: 8px;
+  border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .qa-input {
   display: grid;
   grid-template-columns: 1fr auto;

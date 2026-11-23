@@ -56,33 +56,55 @@ class SkillFlowService(object):
         return AiCommonService.list_result(items, total, session, True)
 
     @staticmethod
-    def execute_flow(session, req_data):
+    def execute_flow(session, req_data, user=None):
+        from app.api.service.flowExecutorService import FlowExecutorService
         flow_id = AiCommonService.get(req_data, 'flowId', 'flow_id')
-        if not flow_id:
-            return {}, 'flowId 为必传参数'
-        flow = AiBaseDao.get_by_id(session, AiSkillFlow, flow_id)
-        if not flow:
-            return {}, '未查询到流程'
-        input_payload = AiCommonService.get(req_data, 'inputPayload', 'input_payload', default={})
-        node_results = [{
-            'type': 'placeholder',
-            'message': 'Flow Adapter待接入具体节点执行器',
-            'flowCode': flow.flow_code,
-            'flowDefinition': flow.flow_definition or {}
-        }]
-        output_payload = {'message': '流程定义校验通过', 'flowId': int(flow.id), 'flowCode': flow.flow_code}
-        execution, err_msg = AiBaseDao.create(session, AiSkillFlowExecution, {
-            'flow_id': flow.id,
-            'ai_task_id': AiCommonService.get(req_data, 'aiTaskId', 'ai_task_id'),
-            'status': 'success',
-            'input_payload': input_payload,
-            'node_results': node_results,
-            'output_payload': output_payload,
-            'duration_seconds': 0
-        })
-        if err_msg:
-            return {}, err_msg
-        return {'executionId': execution.id, 'status': 'success', 'nodeResults': node_results, 'output': output_payload, 'message': '流程试执行完成'}, ''
+        flow_code = AiCommonService.get(req_data, 'flowCode', 'flow_code')
+        if not flow_id and not flow_code:
+            return {}, 'flowId 或 flowCode 必传'
+        input_payload = AiCommonService.get(req_data, 'inputPayload', 'input_payload', default={}) or {}
+        # 允许扁平字段并入 input
+        for key in ('projectId', 'project_id', 'documentIds', 'document_ids', 'skillIds', 'ruleIds', 'suiteId'):
+            if key in req_data and key not in input_payload:
+                input_payload[key] = req_data.get(key)
+        return FlowExecutorService.start_execution(
+            session,
+            flow_id=flow_id,
+            flow_code=flow_code,
+            input_payload=input_payload,
+            user=user,
+            ai_task_id=AiCommonService.get(req_data, 'aiTaskId', 'ai_task_id'),
+        )
+
+    @staticmethod
+    def resume_execution(session, req_data, user=None):
+        from app.api.service.flowExecutorService import FlowExecutorService
+        execution_id = AiCommonService.get(req_data, 'executionId', 'id')
+        if not execution_id:
+            return {}, 'executionId 必传'
+        resume_payload = AiCommonService.get(req_data, 'resumePayload', 'resume_payload', default={}) or {}
+        if 'testPoints' in req_data and 'testPoints' not in resume_payload:
+            resume_payload['testPoints'] = req_data.get('testPoints')
+        if 'planId' in req_data and 'planId' not in resume_payload:
+            resume_payload['planId'] = req_data.get('planId')
+        return FlowExecutorService.resume_execution(session, execution_id, resume_payload=resume_payload, user=user)
+
+    @staticmethod
+    def cancel_execution(session, req_data):
+        from app.api.service.flowExecutorService import FlowExecutorService
+        execution_id = AiCommonService.get(req_data, 'executionId', 'id')
+        if not execution_id:
+            return {}, 'executionId 必传'
+        return FlowExecutorService.cancel_execution(session, execution_id)
+
+    @staticmethod
+    def validate_flow_definition(session, req_data):
+        from app.api.service.flowExecutorService import FlowExecutorService
+        definition = AiCommonService.get(req_data, 'flowDefinition', 'flow_definition', default={})
+        normalized, err = FlowExecutorService.validate_definition(definition)
+        if err:
+            return {}, err
+        return {'ok': True, 'definition': normalized}, ''
 
     @staticmethod
     def execution_list(session, req_data):

@@ -571,3 +571,71 @@ async def performance_monitor_source_delete(
     """删除监控源"""
     controller = PerformanceController({'id': source_id})
     return _performance_response(controller, lambda: controller.monitor_source_delete(source_id))
+
+
+# ============ 监控探测（服务器 / 缓存，只读） ============
+
+@router.get("/performance/monitor-agent/info")
+async def performance_monitor_agent_info(
+    request: Request,
+    user: dict = Depends(require_permission("performance:monitor:list")),
+    db: Session = Depends(get_db),
+):
+    """本机 Agent：采集当前进程所在主机监控快照"""
+    controller = PerformanceController(dict(request.query_params))
+    return _performance_response(controller, controller.monitor_agent_info)
+
+
+@router.get("/performance/monitor/server/info")
+async def performance_monitor_server_info(
+    request: Request,
+    user: dict = Depends(require_permission("performance:monitor:list")),
+    db: Session = Depends(get_db),
+):
+    """按监控源拉取远程 server_agent 指标"""
+    controller = PerformanceController(dict(request.query_params))
+    return _performance_response(controller, controller.monitor_server_info)
+
+
+@router.get("/performance/monitor/cache/info")
+async def performance_monitor_cache_info(
+    request: Request,
+    user: dict = Depends(require_permission("performance:monitor:list")),
+    db: Session = Depends(get_db),
+):
+    """按监控源只读采集 Redis 监控信息"""
+    controller = PerformanceController(dict(request.query_params))
+    return _performance_response(controller, controller.monitor_cache_info)
+
+
+@router.get("/performance/monitor/cache/redis/databases")
+async def performance_monitor_cache_databases(
+    request: Request,
+    user: dict = Depends(require_permission("performance:monitor:list")),
+    db: Session = Depends(get_db),
+):
+    """Redis 逻辑库列表（只读）"""
+    controller = PerformanceController(dict(request.query_params))
+    return _performance_response(controller, controller.monitor_cache_databases)
+
+
+@router.get("/performance/monitor/cache/redis/keys")
+async def performance_monitor_cache_keys(
+    request: Request,
+    user: dict = Depends(require_permission("performance:monitor:list")),
+    db: Session = Depends(get_db),
+):
+    """SCAN Redis Key（只读）"""
+    controller = PerformanceController(dict(request.query_params))
+    return _performance_response(controller, controller.monitor_cache_keys)
+
+
+@router.get("/performance/monitor/cache/redis/value")
+async def performance_monitor_cache_value(
+    request: Request,
+    user: dict = Depends(require_permission("performance:monitor:list")),
+    db: Session = Depends(get_db),
+):
+    """读取 Redis 单键详情（只读，敏感键脱敏）"""
+    controller = PerformanceController(dict(request.query_params))
+    return _performance_response(controller, controller.monitor_cache_value)

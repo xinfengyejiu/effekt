@@ -63,41 +63,70 @@
             <el-form-item>
               <el-button type="primary" size="small" plain :disabled="!projectId" @click="openSkillCreate">新建 Skill</el-button>
             </el-form-item>
+            <el-form-item>
+              <el-button size="small" :loading="skillUploading" @click="triggerFolderUpload">上传全局文件夹</el-button>
+              <input ref="folderInput" type="file" webkitdirectory directory multiple style="display:none" @change="onFolderSelected" />
+            </el-form-item>
+            <el-form-item>
+              <el-button size="small" :loading="skillUploading" @click="triggerZipUpload">上传全局 Zip</el-button>
+              <input ref="zipInput" type="file" accept=".zip,application/zip" style="display:none" @change="onZipSelected" />
+            </el-form-item>
           </el-form>
-          <el-table v-loading="skillLoading" :data="skillList" border size="small" style="margin-top: 8px;">
-            <el-table-column prop="id" label="ID" width="72" />
-            <el-table-column prop="name" label="名称" min-width="140" show-overflow-tooltip />
-            <el-table-column prop="code" label="编码" min-width="120" show-overflow-tooltip />
-            <el-table-column label="类型" width="100">
-              <template slot-scope="scope">{{ formatSkillType(scope.row.skill_type) }}</template>
-            </el-table-column>
-            <el-table-column label="风险" width="88">
-              <template slot-scope="scope">{{ formatRiskLevel(scope.row.risk_level) }}</template>
-            </el-table-column>
-            <el-table-column label="状态" width="88">
-              <template slot-scope="scope">{{ formatConfigStatus(scope.row.status) }}</template>
-            </el-table-column>
-            <el-table-column label="标签" min-width="120" show-overflow-tooltip>
-              <template slot-scope="scope">{{ formatTagsCol(scope.row.tags) }}</template>
-            </el-table-column>
-            <el-table-column prop="updated_time" label="更新时间" min-width="150" show-overflow-tooltip />
-            <el-table-column label="操作" width="140" fixed="right">
-              <template slot-scope="scope">
-                <el-button type="text" @click="openSkillEdit(scope.row)">编辑</el-button>
-                <el-button type="text" style="color: #F56C6C;" @click="removeSkill(scope.row)">删除</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-          <div class="pager-wrap">
-            <el-pagination
-              :current-page="skillPageNo"
-              :page-size="skillPageSize"
-              :page-sizes="[10, 20, 50]"
-              :total="skillTotal"
-              layout="total, sizes, prev, pager, next"
-              @size-change="onSkillSize"
-              @current-change="onSkillPage" />
-          </div>
+          <el-row :gutter="12" style="margin-top: 8px;">
+            <el-col :span="7">
+              <div class="skill-tree-panel">
+                <div class="skill-tree-title">包目录树</div>
+                <el-tree
+                  v-loading="skillTreeLoading"
+                  :data="skillTreeData"
+                  :props="{ label: 'label', children: 'children' }"
+                  node-key="id"
+                  default-expand-all
+                  :expand-on-click-node="false"
+                />
+                <div v-if="!skillTreeData.length" class="skill-tree-empty">暂无包结构，可上传含 SKILL.md 的文件夹</div>
+              </div>
+            </el-col>
+            <el-col :span="17">
+              <el-table v-loading="skillLoading" :data="skillList" border size="small">
+                <el-table-column prop="id" label="ID" width="72" />
+                <el-table-column prop="name" label="名称" min-width="140" show-overflow-tooltip />
+                <el-table-column prop="code" label="编码" min-width="120" show-overflow-tooltip />
+                <el-table-column label="包路径" min-width="140" show-overflow-tooltip>
+                  <template slot-scope="scope">{{ scope.row.package_rel_path || scope.row.packageRelPath || '-' }}</template>
+                </el-table-column>
+                <el-table-column label="类型" width="100">
+                  <template slot-scope="scope">{{ formatSkillType(scope.row.skill_type) }}</template>
+                </el-table-column>
+                <el-table-column label="风险" width="88">
+                  <template slot-scope="scope">{{ formatRiskLevel(scope.row.risk_level) }}</template>
+                </el-table-column>
+                <el-table-column label="状态" width="88">
+                  <template slot-scope="scope">{{ formatConfigStatus(scope.row.status) }}</template>
+                </el-table-column>
+                <el-table-column label="标签" min-width="120" show-overflow-tooltip>
+                  <template slot-scope="scope">{{ formatTagsCol(scope.row.tags) }}</template>
+                </el-table-column>
+                <el-table-column prop="updated_time" label="更新时间" min-width="150" show-overflow-tooltip />
+                <el-table-column label="操作" width="140" fixed="right">
+                  <template slot-scope="scope">
+                    <el-button type="text" @click="openSkillEdit(scope.row)">编辑</el-button>
+                    <el-button type="text" style="color: #F56C6C;" @click="removeSkill(scope.row)">删除</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+              <div class="pager-wrap">
+                <el-pagination
+                  :current-page="skillPageNo"
+                  :page-size="skillPageSize"
+                  :page-sizes="[10, 20, 50]"
+                  :total="skillTotal"
+                  layout="total, sizes, prev, pager, next"
+                  @size-change="onSkillSize"
+                  @current-change="onSkillPage" />
+              </div>
+            </el-col>
+          </el-row>
         </el-tab-pane>
 
         <el-tab-pane label="业务规则配置" name="rules">
@@ -271,6 +300,8 @@ import {
   deleteBusinessRule,
   getSkillDetail,
   getSkillList,
+  getSkillTree,
+  uploadSkillPackage,
   getBusinessRuleDetail,
   getBusinessRuleList,
   updateSkill,
@@ -304,6 +335,9 @@ export default {
       skillList: [],
       skillTotal: 0,
       skillLoading: false,
+      skillTreeData: [],
+      skillTreeLoading: false,
+      skillUploading: false,
       skillDialogVisible: false,
       skillDialogMode: 'create',
       skillSubmitting: false,
@@ -556,6 +590,7 @@ export default {
         this.ruleList = []
         this.skillTotal = 0
         this.ruleTotal = 0
+        this.skillTreeData = []
       }
     },
     resetSkillQuery() {
@@ -569,7 +604,12 @@ export default {
       this.fetchRuleList()
     },
     fetchSkillList() {
-      if (!this.projectId) return
+      this.fetchSkillTree()
+      if (!this.projectId) {
+        this.skillList = []
+        this.skillTotal = 0
+        return
+      }
       this.skillLoading = true
       const params = this.cleanParams(Object.assign({}, this.skillQuery, {
         pageNo: this.skillPageNo,
@@ -585,6 +625,48 @@ export default {
         this.skillList = []
         this.skillTotal = 0
       }).finally(() => { this.skillLoading = false })
+    },
+    fetchSkillTree() {
+      this.skillTreeLoading = true
+      getSkillTree({ scope: 'global' }).then(res => {
+        this.skillTreeData = (((res && res.data) || {}).tree) || []
+      }).catch(() => {
+        this.skillTreeData = []
+      }).finally(() => { this.skillTreeLoading = false })
+    },
+    triggerFolderUpload() {
+      if (this.$refs.folderInput) this.$refs.folderInput.click()
+    },
+    triggerZipUpload() {
+      if (this.$refs.zipInput) this.$refs.zipInput.click()
+    },
+    onFolderSelected(ev) {
+      const list = Array.from((ev.target && ev.target.files) || [])
+      if (ev.target) ev.target.value = ''
+      if (!list.length) return
+      this.doUploadPackage({ files: list })
+    },
+    onZipSelected(ev) {
+      const file = ev.target && ev.target.files && ev.target.files[0]
+      if (ev.target) ev.target.value = ''
+      if (!file) return
+      this.doUploadPackage({ zipFile: file })
+    },
+    doUploadPackage({ zipFile, files }) {
+      this.skillUploading = true
+      uploadSkillPackage({
+        scope: 'global',
+        zipFile,
+        files,
+        relativePaths: files ? files.map(f => f.webkitRelativePath || f.name) : undefined
+      }).then(res => {
+        const data = (res && res.data) || {}
+        const count = data.count || ((data.created || []).length) || 0
+        this.$message.success('已导入 ' + count + ' 个全局 Skill 包')
+        this.skillPageNo = 1
+        this.fetchSkillTree()
+        if (this.projectId) this.fetchSkillList()
+      }).catch(() => {}).finally(() => { this.skillUploading = false })
     },
     fetchRuleList() {
       if (!this.projectId) return
@@ -816,5 +898,22 @@ export default {
 
 .skill-rule-tabs /deep/ .el-tabs__header {
   margin-bottom: 12px;
+}
+.skill-tree-panel {
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  padding: 10px;
+  min-height: 360px;
+  background: #fafafa;
+}
+.skill-tree-title {
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.skill-tree-empty {
+  color: #9ca3af;
+  font-size: 12px;
+  margin-top: 12px;
 }
 </style>

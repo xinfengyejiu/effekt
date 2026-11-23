@@ -106,7 +106,9 @@
         <div class="toolbar">
           <el-input v-model.trim="flowQuery.keyword" size="small" clearable placeholder="搜索 Flow" class="search-input" @keyup.enter.native="fetchFlows"></el-input>
           <el-button type="primary" size="small" @click="fetchFlows">查询</el-button>
-          <el-button size="small" @click="openFlowDialog()">新建 Flow</el-button>
+          <el-button size="small" type="success" @click="openFlowStudio()">Flow Studio</el-button>
+          <el-button size="small" @click="openFlowDialog()">JSON 新建</el-button>
+          <el-button size="small" @click="openTemplateDialog">安装模板</el-button>
           <el-button size="small" @click="openRecordDialog('flow')">执行记录</el-button>
         </div>
         <el-table v-loading="flowLoading" :data="flows" border style="width: 100%;">
@@ -116,9 +118,10 @@
           <el-table-column prop="name" label="名称" min-width="160"></el-table-column>
           <el-table-column prop="description" label="说明" min-width="260" show-overflow-tooltip></el-table-column>
           <el-table-column prop="status" label="状态" width="90"><template slot-scope="scope">{{ statusText(scope.row.status) }}</template></el-table-column>
-          <el-table-column label="操作" width="170" fixed="right">
+          <el-table-column label="操作" width="260" fixed="right">
             <template slot-scope="scope">
-              <el-button type="text" @click="openFlowDialog(scope.row)">编辑</el-button>
+              <el-button type="text" @click="openFlowStudio(scope.row)">Studio</el-button>
+              <el-button type="text" @click="openFlowDialog(scope.row)">JSON</el-button>
               <el-button type="text" @click="executeFlow(scope.row)">试运行</el-button>
               <el-button type="text" style="color: #F56C6C;" @click="removeFlow(scope.row)">删除</el-button>
             </template>
@@ -247,6 +250,25 @@
       <span slot="footer"><el-button size="small" @click="reportDialogVisible=false">取消</el-button><el-button type="primary" size="small" @click="submitReport">保存</el-button></span>
     </el-dialog>
 
+    <el-dialog title="安装工作流模板" :visible.sync="templateDialogVisible" width="640px">
+      <el-table :data="templates" border size="small" v-loading="templateLoading">
+        <el-table-column prop="name" label="模板" min-width="140" />
+        <el-table-column prop="code" label="编码" min-width="140" />
+        <el-table-column prop="description" label="说明" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="featureKey" label="建议绑定" min-width="140" />
+        <el-table-column label="操作" width="100">
+          <template slot-scope="scope">
+            <el-button type="text" @click="installTemplate(scope.row)">安装</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div style="margin-top: 12px;">
+        <el-select v-model="templateProjectId" filterable placeholder="安装到项目" style="width: 100%;">
+          <el-option v-for="p in projectOptions" :key="p.id" :label="p.name" :value="p.id" />
+        </el-select>
+      </div>
+    </el-dialog>
+
     <el-dialog title="执行配置" :visible.sync="runDialogVisible" width="680px">
       <el-form :model="runForm" label-width="100px" size="small">
         <el-form-item label="产品名称"><el-input v-model="runForm.productName" disabled></el-input></el-form-item>
@@ -344,6 +366,7 @@ import {
   getAiToolList, createAiTool, updateAiTool, deleteAiTool, executeAiTool, getAiToolExecutionList, getAiToolExecutionDetail,
   getAiMcpList, createAiMcp, updateAiMcp, deleteAiMcp, callAiMcp, getAiMcpCallLogList, getAiMcpCallLogDetail,
   getAiFlowList, createAiFlow, updateAiFlow, deleteAiFlow, executeAiFlow, getAiFlowExecutionList, getAiFlowExecutionDetail,
+  getAiFlowTemplates, installAiFlowTemplate,
   getAiTaskList, getAiTaskDetail, createAiTask, executeAiTask, cancelAiTask,
   getAiReportList, getAiReportDetail, createAiReport
 } from '@/api/aiPlatformApi'
@@ -413,6 +436,10 @@ export default {
       toolLoading: false,
       mcpLoading: false,
       flowLoading: false,
+      templateDialogVisible: false,
+      templateLoading: false,
+      templates: [],
+      templateProjectId: '',
       taskLoading: false,
       reportLoading: false,
       agents: [], tools: [], mcps: [], flows: [], tasks: [], reports: [],
@@ -464,9 +491,14 @@ export default {
     }
   },
   mounted() {
+    const tab = this.$route && this.$route.query && this.$route.query.tab
+    if (tab && ['agent', 'tool', 'mcp', 'flow', 'task', 'report'].indexOf(String(tab)) >= 0) {
+      this.activeTab = String(tab)
+    }
     this.fetchProductOptions()
     this.fetchAllSummary()
     this.fetchAgents()
+    if (this.activeTab === 'flow') this.fetchFlows()
   },
   computed: {
     executionDetailText() {
@@ -605,9 +637,48 @@ export default {
         if (this.recordDialogVisible && this.recordMode === 'mcp') this.fetchRecords()
       })
     },
+    openFlowStudio(row) {
+      const projectId = (row && (row.projectId || row.project_id)) || (this.flowQuery && this.flowQuery.projectId) || ''
+      const productId = (row && (row.productId || row.product_id)) || ''
+      this.$router.push({
+        path: '/test-platform/ai-platform/flow-studio',
+        query: {
+          flowId: row ? row.id : undefined,
+          projectId: projectId || undefined,
+          productId: productId || undefined
+        }
+      })
+    },
+    openTemplateDialog() {
+      this.templateDialogVisible = true
+      this.templateLoading = true
+      getAiFlowTemplates().then(res => {
+        this.templates = (((res && res.data) || {}).list) || []
+      }).catch(() => {
+        this.templates = []
+      }).finally(() => { this.templateLoading = false })
+      if (!this.projectOptions.length) {
+        getProjectList({ pageNo: 1, pageSize: 200, status: 1 }).then(res => {
+          this.projectOptions = (((res && res.data) || {}).list) || []
+        }).catch(() => {})
+      }
+    },
+    installTemplate(row) {
+      if (!this.templateProjectId) return this.$message.warning('请选择安装到的项目')
+      installAiFlowTemplate({
+        templateCode: row.code,
+        projectId: this.templateProjectId
+      }).then(res => {
+        this.$message.success('模板已安装')
+        this.templateDialogVisible = false
+        this.fetchFlows()
+        const data = (res && res.data) || {}
+        if (data.flowId) this.openFlowStudio({ id: data.flowId, projectId: this.templateProjectId })
+      }).catch(() => {})
+    },
     openFlowDialog(row) {
       this.flowForm = this.applyProductProject(Object.assign(defaultFlow(), row || {}), row)
-      this.flowForm.flowDefinitionText = row ? jsonText(row.flowDefinition || row.flow_definition) : defaultFlow().flowDefinitionText
+      this.flowForm.flowDefinitionText = row ? jsonText(row.flowDefinition || row.flow_definition) : '{\n  "version": 1,\n  "nodes": [],\n  "edges": []\n}'
       this.flowDialogVisible = true
     },
     submitFlow() {
@@ -739,12 +810,12 @@ export default {
 .ai-platform-page {
   --ai-panel-bg: #111827;
   --ai-panel-bg-soft: #172033;
-  --ai-control-bg: #1e293b;
+  --ai-control-bg: #0f172a;
   --ai-hover-bg: #1e293b;
   --ai-border: rgba(148, 163, 184, 0.22);
   --ai-text: #f8fafc;
   --ai-muted: #cbd5e1;
-  --ai-accent: #1e40af;
+  --ai-accent: #38bdf8;
   --ai-shadow: rgba(0, 0, 0, 0.18);
   padding: 0;
 }
@@ -754,7 +825,7 @@ body.theme-light .ai-platform-page {
   --ai-control-bg: #ffffff;
   --ai-hover-bg: #eaf2ff;
   --ai-border: #dbe5f3;
-  --ai-text: #111827;
+  --ai-text: #0f172a;
   --ai-muted: #64748b;
   --ai-accent: #2563eb;
   --ai-shadow: rgba(37, 99, 235, 0.08);

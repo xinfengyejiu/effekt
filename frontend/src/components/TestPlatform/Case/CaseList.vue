@@ -317,8 +317,34 @@
         <el-tab-pane label="AI生成用例" name="ai-case-import">
           <div class="ai-case-import-wrap">
             <p class="ai-case-import-tip">
-              推荐流程：勾选文档 → <b>生成大纲</b> → 勾选测点 → <b>按测点精写（预览）</b> → 确认导入 → 查看覆盖缺口。也可继续用「直接生成」边写边入库（旧路径）。
+              推荐流程：勾选文档 → <b>生成大纲</b> → 勾选测点 → <b>按测点精写（预览）</b> → 确认导入 → 查看覆盖缺口。也可继续用「直接生成」边写边入库（旧路径），或切换为「工作流方式」走可编排流程。
             </p>
+            <div class="ai-gen-mode-bar">
+              <span class="ai-gen-mode-label">生成方式</span>
+              <el-radio-group v-model="aiGenerationMode" size="mini" @change="onAiGenerationModeChange">
+                <el-radio-button label="legacy">现有向导</el-radio-button>
+                <el-radio-button label="workflow" :disabled="!aiWorkflowBound.bound">工作流</el-radio-button>
+              </el-radio-group>
+              <span v-if="aiWorkflowBound.bound" class="ai-gen-mode-hint">
+                已绑定：{{ aiWorkflowBound.flowName || ('#' + aiWorkflowBound.flowId) }}
+              </span>
+              <span v-else class="ai-gen-mode-hint">未绑定工作流（AI 中枢 → Flow Studio 绑定 case.ai_generate）</span>
+              <el-button
+                v-if="aiGenerationMode === 'workflow'"
+                type="primary"
+                size="mini"
+                :loading="aiWorkflowRunning"
+                :disabled="!selectedProjectId || !aiSelectedDocIds.length"
+                @click="runAiCaseWorkflow"
+              >运行用例工作流</el-button>
+              <el-button
+                v-if="aiWorkflowWaiting"
+                type="warning"
+                size="mini"
+                :loading="aiWorkflowRunning"
+                @click="resumeAiCaseWorkflow"
+              >提交测点并继续</el-button>
+            </div>
 
             <div ref="aiQualityPanel" class="ai-quality-panel">
               <div class="ai-quality-panel-head">
@@ -884,20 +910,117 @@
             <el-option label="生成接口自动化用例" value="api"></el-option>
           </el-select>
         </el-form-item>
+        <el-form-item v-if="autoGenForm.automationType === 'ui'" label="被测 URL" prop="baseUrl">
+          <el-input
+            v-model="autoGenForm.baseUrl"
+            placeholder="https://st.example.com/... 将在平台内打开浏览器录制">
+          </el-input>
+        </el-form-item>
+        <template v-if="autoGenForm.automationType === 'api'">
+          <el-form-item label="文档源类型" prop="sourceType">
+            <el-select v-model="autoGenForm.sourceType" style="width: 100%;" @change="onApiSourceTypeChange">
+              <el-option label="OpenAPI / Swagger" value="openapi" />
+              <el-option label="YApi" value="yapi" />
+              <el-option label="Apifox (OpenAPI)" value="apifox" />
+              <el-option label="项目 Mock 文档" value="mock_document" />
+              <el-option label="粘贴 JSON" value="manual" />
+            </el-select>
+          </el-form-item>
+          <el-form-item
+            v-if="autoGenForm.sourceType === 'mock_document'"
+            label="Mock 文档"
+            prop="mockDocumentId">
+            <el-select
+              v-model="autoGenForm.mockDocumentId"
+              filterable
+              clearable
+              placeholder="选择本项目已导入的接口文档"
+              style="width: 100%;"
+              :loading="autoGenMockLoading">
+              <el-option
+                v-for="doc in autoGenMockDocs"
+                :key="doc.id"
+                :label="doc.name + ' (#' + doc.id + ')'"
+                :value="doc.id" />
+            </el-select>
+          </el-form-item>
+          <el-form-item
+            v-else-if="autoGenForm.sourceType !== 'manual'"
+            label="文档地址"
+            prop="sourceUrl">
+            <el-input
+              v-model="autoGenForm.sourceUrl"
+              placeholder="请填 OpenAPI JSON，如 .../openapi.json 或 .../v3/api-docs（不要填 /docs 页面）">
+            </el-input>
+          </el-form-item>
+          <el-form-item v-if="autoGenForm.sourceType === 'manual'" label="文档 JSON" prop="rawContent">
+            <el-input
+              v-model="autoGenForm.rawContent"
+              type="textarea"
+              :rows="6"
+              placeholder="粘贴 OpenAPI / YApi 导出 JSON">
+            </el-input>
+          </el-form-item>
+          <el-form-item label="Base URL" prop="baseUrl">
+            <el-input
+              v-model="autoGenForm.baseUrl"
+              placeholder="调试与脚本的网关地址，如 https://api.example.com">
+            </el-input>
+          </el-form-item>
+          <el-form-item label="拉取 Token">
+            <el-input
+              v-model="autoGenForm.fetchToken"
+              placeholder="可选，YApi/私有文档拉取鉴权"
+              show-password>
+            </el-input>
+          </el-form-item>
+        </template>
+        <el-form-item label="模型">
+          <el-select
+            v-model="autoGenForm.model"
+            filterable
+            allow-create
+            default-first-option
+            clearable
+            :placeholder="autoGenForm.automationType === 'ui' ? '可选，用于后续 AI 润色' : '可选，后续 AI 推荐接口/断言'"
+            style="width: 100%;">
+            <el-option
+              v-for="item in autoGenModelOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="提示词" prop="prompt">
           <el-input
             v-model="autoGenForm.prompt"
             type="textarea"
-            :rows="5"
+            :rows="4"
             maxlength="2000"
             show-word-limit
-            placeholder="补充生成要求、风格或约束等，将一并提交给后端">
+            placeholder="可选：补充业务约束、账号约定等">
           </el-input>
         </el-form-item>
+        <el-alert
+          v-if="autoGenForm.automationType === 'ui'"
+          title="将进入 UI 录制工作台：平台内嵌浏览器，边操作边采集元素定位。"
+          type="info"
+          :closable="false"
+          show-icon
+          style="margin-bottom: 8px;" />
+        <el-alert
+          v-else
+          title="将进入接口工作室：从文档源拉接口清单，在线改参调试，再生成自动化步骤。"
+          type="info"
+          :closable="false"
+          show-icon
+          style="margin-bottom: 8px;" />
       </el-form>
       <span slot="footer" class="dialog-footer">
         <el-button size="small" @click="autoGenDialogVisible = false">取消</el-button>
-        <el-button type="primary" size="small" :loading="autoGenSubmitting" @click="submitAutoGen">确定</el-button>
+        <el-button type="primary" size="small" :loading="autoGenSubmitting" @click="submitAutoGen">
+          {{ autoGenForm.automationType === 'ui' ? '进入录制工作台' : '进入接口工作室' }}
+        </el-button>
       </span>
     </el-dialog>
 
@@ -975,14 +1098,15 @@ import {
   deleteModule,
   downloadCaseImportTemplate,
   exportCaseExcel,
-  generateCaseAutomation,
   getCaseDetail,
   getCaseList,
   getModuleTree,
   importCaseExcel,
   restoreCases,
   updateCase,
-  updateModule
+  updateModule,
+  createApiAutoSession,
+  listApiAutoMockDocuments
 } from '@/api/caseApi'
 import {
   deleteDocument,
@@ -1002,8 +1126,10 @@ import {
 import { appendQualityAssistantWorkflowEvent } from '@/api/qualityAssistantApi'
 import { getAiCaseQualitySummary, getAiCaseRewrittenList } from '@/api/aiCaseQualityApi'
 import { getSkillList, getBusinessRuleList } from '@/api/skillRuleApi'
+import { getAiFlowBinding, executeAiFlow, resumeAiFlowExecution } from '@/api/aiPlatformApi'
 import { getProductList } from '@/api/productApi'
 import { getProjectDetail, getProjectList } from '@/api/projectApi'
+import { getUserAiModels, getUserAiPreference } from '@/api/userAiPreferenceApi'
 import {
   readLastProductProjectCache,
   saveLastProductProjectCache,
@@ -1158,6 +1284,12 @@ export default {
         logs: []
       },
       aiWizardStep: 0,
+      aiGenerationMode: 'legacy',
+      aiWorkflowBound: { bound: false },
+      aiWorkflowRunning: false,
+      aiWorkflowWaiting: false,
+      aiWorkflowExecutionId: null,
+      aiWorkflowResult: null,
       aiOutlineLoading: false,
       aiImportPlanLoading: false,
       aiSyncCodePrdLoading: false,
@@ -1183,13 +1315,91 @@ export default {
       autoGenDialogVisible: false,
       autoGenSubmitting: false,
       autoGenRow: null,
+      autoGenModelOptions: [],
+      autoGenMockDocs: [],
+      autoGenMockLoading: false,
       autoGenForm: {
         automationType: 'ui',
-        prompt: ''
+        baseUrl: '',
+        model: '',
+        prompt: '',
+        sourceType: 'openapi',
+        sourceUrl: '',
+        mockDocumentId: null,
+        rawContent: '',
+        fetchToken: ''
       },
       autoGenRules: {
         automationType: [{ required: true, message: '请选择生成类型', trigger: 'change' }],
-        prompt: [{ required: true, message: '请输入提示词', trigger: 'blur' }]
+        sourceType: [{
+          validator: (rule, value, callback) => {
+            if (this.autoGenForm.automationType === 'api' && !value) {
+              callback(new Error('请选择文档源类型'))
+              return
+            }
+            callback()
+          },
+          trigger: 'change'
+        }],
+        sourceUrl: [{
+          validator: (rule, value, callback) => {
+            if (this.autoGenForm.automationType !== 'api') return callback()
+            const t = this.autoGenForm.sourceType
+            if (t === 'mock_document' || t === 'manual') return callback()
+            if (!value || !String(value).trim()) {
+              callback(new Error('请填写文档地址'))
+              return
+            }
+            if (!/^https?:\/\//i.test(String(value).trim())) {
+              callback(new Error('文档地址需以 http:// 或 https:// 开头'))
+              return
+            }
+            callback()
+          },
+          trigger: 'blur'
+        }],
+        mockDocumentId: [{
+          validator: (rule, value, callback) => {
+            if (this.autoGenForm.automationType === 'api' && this.autoGenForm.sourceType === 'mock_document' && !value) {
+              callback(new Error('请选择 Mock 文档'))
+              return
+            }
+            callback()
+          },
+          trigger: 'change'
+        }],
+        rawContent: [{
+          validator: (rule, value, callback) => {
+            if (this.autoGenForm.automationType === 'api' && this.autoGenForm.sourceType === 'manual' && !String(value || '').trim()) {
+              callback(new Error('请粘贴文档 JSON'))
+              return
+            }
+            callback()
+          },
+          trigger: 'blur'
+        }],
+        baseUrl: [{
+          validator: (rule, value, callback) => {
+            if (this.autoGenForm.automationType === 'ui') {
+              if (!value || !String(value).trim()) {
+                callback(new Error('请填写被测 URL'))
+                return
+              }
+              const url = String(value).trim()
+              if (!/^https?:\/\//i.test(url)) {
+                callback(new Error('URL 需以 http:// 或 https:// 开头'))
+                return
+              }
+            } else if (this.autoGenForm.automationType === 'api') {
+              if (value && String(value).trim() && !/^https?:\/\//i.test(String(value).trim())) {
+                callback(new Error('Base URL 需以 http:// 或 https:// 开头'))
+                return
+              }
+            }
+            callback()
+          },
+          trigger: 'blur'
+        }]
       }
     }
   },
@@ -1261,6 +1471,7 @@ export default {
         this.fetchAiCaseList()
         this.checkAiGenerationStatus()
         this.fetchAiQualitySummary()
+        this.loadAiWorkflowBinding()
         Promise.all([
           this.fetchAiDocList({ autoSync: false }),
           this.fetchAiSkillRuleOptions(),
@@ -1360,6 +1571,8 @@ export default {
       this.aiRuleOptions = []
       this.aiGenSelectedSkillIds = []
       this.aiGenSelectedRuleIds = []
+      this.aiQualitySummary = null
+      this.aiQualityRewrittenList = []
       this.clearAiCaseTableSelection()
       this.loadProjectOptionsByProduct(val)
     },
@@ -1380,6 +1593,8 @@ export default {
         this.aiRuleOptions = []
         this.aiGenSelectedSkillIds = []
         this.aiGenSelectedRuleIds = []
+        this.aiQualitySummary = null
+        this.aiQualityRewrittenList = []
         this.clearAiPlanState()
         this.clearAiCaseTableSelection()
         return
@@ -1388,6 +1603,7 @@ export default {
       this.fetchModuleList()
       this.fetchList()
       this.fetchCaseMindmapData()
+      this.fetchAiQualitySummary()
       if (this.activeTab === 'ai-case-import') {
         this.aiCasePageNo = 1
         this.fetchAiCaseList()
@@ -2594,6 +2810,99 @@ export default {
           this.qaAutoRunning = false
         })
     },
+    onAiGenerationModeChange(mode) {
+      if (mode === 'workflow' && !this.aiWorkflowBound.bound) {
+        this.aiGenerationMode = 'legacy'
+        this.$message.warning('当前项目未绑定 case.ai_generate 工作流')
+      }
+    },
+    loadAiWorkflowBinding() {
+      if (!this.selectedProjectId) {
+        this.aiWorkflowBound = { bound: false }
+        return
+      }
+      getAiFlowBinding({ projectId: this.selectedProjectId, featureKey: 'case.ai_generate' })
+        .then(res => {
+          const data = (res && res.data) || { bound: false }
+          this.aiWorkflowBound = data
+          if (data.bound && data.defaultMode === 'workflow') {
+            this.aiGenerationMode = 'workflow'
+          }
+        })
+        .catch(() => {
+          this.aiWorkflowBound = { bound: false }
+        })
+    },
+    runAiCaseWorkflow() {
+      if (!this.aiWorkflowBound.bound || !this.aiWorkflowBound.flowId) {
+        return this.$message.warning('未绑定工作流')
+      }
+      if (!this.aiSelectedDocIds.length) {
+        return this.$message.warning('请先勾选文档')
+      }
+      this.aiWorkflowRunning = true
+      this.aiWorkflowWaiting = false
+      const common = this.buildAiGenCommonPayload ? this.buildAiGenCommonPayload() : {}
+      executeAiFlow({
+        flowId: this.aiWorkflowBound.flowId,
+        inputPayload: {
+          projectId: this.selectedProjectId,
+          documentIds: this.aiSelectedDocIds.slice(),
+          skillIds: common.skillIds || [],
+          ruleIds: common.ruleIds || []
+        }
+      }).then(res => {
+        const data = (res && res.data) || {}
+        this.aiWorkflowResult = data
+        this.aiWorkflowExecutionId = data.executionId
+        if (data.status === 'waiting_human') {
+          this.aiWorkflowWaiting = true
+          const preview = (((data.nodeResults || []).slice().reverse().find(n => n.status === 'waiting_human') || {}).output || {}).preview
+          const plan = preview || {}
+          if (plan.id) {
+            this.aiPlanId = plan.id
+            this.aiTestPoints = ((plan.outline || {}).testPoints) || []
+            this.aiSelectedTestPointIds = this.aiTestPoints.map(tp => tp.id).filter(Boolean)
+            this.aiWizardStep = 1
+          }
+          this.$message.info('工作流等待确认测点，勾选后点「提交测点并继续」')
+        } else if (data.status === 'success') {
+          this.$message.success('工作流执行完成')
+          this.aiWizardStep = 3
+        } else if (data.status === 'failed') {
+          this.$message.error(data.errorMessage || '工作流失败')
+        }
+      }).catch(() => {}).finally(() => {
+        this.aiWorkflowRunning = false
+      })
+    },
+    resumeAiCaseWorkflow() {
+      if (!this.aiWorkflowExecutionId) return
+      const testPoints = (this.aiTestPoints || []).map(tp => Object.assign({}, tp, {
+        selected: !this.aiSelectedTestPointIds.length || this.aiSelectedTestPointIds.indexOf(tp.id) >= 0
+      }))
+      this.aiWorkflowRunning = true
+      resumeAiFlowExecution({
+        executionId: this.aiWorkflowExecutionId,
+        resumePayload: {
+          planId: this.aiPlanId,
+          testPoints
+        }
+      }).then(res => {
+        const data = (res && res.data) || {}
+        this.aiWorkflowResult = data
+        this.aiWorkflowWaiting = data.status === 'waiting_human'
+        if (data.status === 'success') {
+          this.$message.success('工作流已完成')
+          this.aiWizardStep = 3
+          this.fetchAiQualitySummary && this.fetchAiQualitySummary()
+        } else if (data.status === 'failed') {
+          this.$message.error(data.errorMessage || '继续执行失败')
+        }
+      }).catch(() => {}).finally(() => {
+        this.aiWorkflowRunning = false
+      })
+    },
     executeAiGenerateOutline(options = {}) {
       if (!this.projectId) {
         return Promise.reject(new Error('请先选择项目'))
@@ -3321,6 +3630,18 @@ export default {
       }
       return ''
     },
+    loadAutoGenModels() {
+      Promise.all([getUserAiModels(), getUserAiPreference()])
+        .then(([modelsRes, prefRes]) => {
+          const models = (modelsRes && modelsRes.data) || {}
+          const pref = (prefRes && prefRes.data) || {}
+          this.autoGenModelOptions = models.list || []
+          if (!this.autoGenForm.model) {
+            this.autoGenForm.model = pref.model || models.defaultModel || ''
+          }
+        })
+        .catch(() => {})
+    },
     openAutoGenDialog(row) {
       if (!this.projectId) {
         this.$message.warning('请先选择项目')
@@ -3331,7 +3652,18 @@ export default {
         return
       }
       this.autoGenRow = row
-      this.autoGenForm = { automationType: 'ui', prompt: '' }
+      this.autoGenForm = {
+        automationType: 'ui',
+        baseUrl: '',
+        model: '',
+        prompt: '',
+        sourceType: 'openapi',
+        sourceUrl: '',
+        mockDocumentId: null,
+        rawContent: '',
+        fetchToken: ''
+      }
+      this.loadAutoGenModels()
       this.autoGenDialogVisible = true
       this.$nextTick(() => {
         if (this.$refs.autoGenFormRef) {
@@ -3341,12 +3673,43 @@ export default {
     },
     resetAutoGenDialog() {
       this.autoGenRow = null
-      this.autoGenForm = { automationType: 'ui', prompt: '' }
+      this.autoGenMockDocs = []
+      this.autoGenForm = {
+        automationType: 'ui',
+        baseUrl: '',
+        model: '',
+        prompt: '',
+        sourceType: 'openapi',
+        sourceUrl: '',
+        mockDocumentId: null,
+        rawContent: '',
+        fetchToken: ''
+      }
       this.$nextTick(() => {
         if (this.$refs.autoGenFormRef) {
           this.$refs.autoGenFormRef.clearValidate()
         }
       })
+    },
+    onApiSourceTypeChange(val) {
+      if (val === 'mock_document') {
+        this.loadAutoGenMockDocs()
+      }
+    },
+    loadAutoGenMockDocs() {
+      if (!this.projectId) return
+      this.autoGenMockLoading = true
+      listApiAutoMockDocuments({ projectId: this.projectId })
+        .then(res => {
+          const d = (res && res.data) || {}
+          this.autoGenMockDocs = d.list || []
+        })
+        .catch(() => {
+          this.autoGenMockDocs = []
+        })
+        .finally(() => {
+          this.autoGenMockLoading = false
+        })
     },
     submitAutoGen() {
       if (!this.$refs.autoGenFormRef) {
@@ -3357,53 +3720,57 @@ export default {
         if (!this.projectId || !this.autoGenRow || !this.autoGenRow.id) {
           return
         }
-        this.autoGenSubmitting = true
-        const row = this.autoGenRow
-        const product = (this.productOptions || []).find(p => String(p.id) === String(this.selectedProductId))
-        const project = (this.projectOptions || []).find(p => String(p.id) === String(this.projectId))
-        const productName = (product && product.name) || ''
-        getCaseDetail(this.projectId, row.id)
-          .then(res => {
-            const d = (res && res.data) || res || {}
-            const caseKey = d.caseKey || d.case_key || row.caseKey || row.case_key || ''
-            const moduleName = d.moduleName || d.module_name || row.moduleName || row.module_name || ''
-            const projectName =
-              d.projectName ||
-              d.project_name ||
-              row.projectName ||
-              row.project_name ||
-              (project && project.name) ||
-              ''
-            const steps = this.formatAiCaseDetailSteps(d.steps) || ''
-            let expectedResults = d.expectedResults != null ? d.expectedResults : d.expected_results
-            if (expectedResults === undefined || expectedResults === null || expectedResults === '') {
-              expectedResults = this.extractExpectedFromSteps(d.steps)
-            }
-            if (expectedResults !== undefined && expectedResults !== null && typeof expectedResults !== 'string') {
-              expectedResults = String(expectedResults)
-            }
-            return generateCaseAutomation({
-              projectId: this.projectId,
-              caseId: row.id,
-              automationType: this.autoGenForm.automationType,
-              prompt: String(this.autoGenForm.prompt || '').trim(),
-              caseKey,
-              moduleName,
-              productName,
-              projectName,
-              steps,
-              expectedResults: expectedResults || ''
+        if (this.autoGenForm.automationType === 'api') {
+          this.autoGenSubmitting = true
+          const fetchAuth = this.autoGenForm.fetchToken
+            ? { token: String(this.autoGenForm.fetchToken).trim() }
+            : {}
+          createApiAutoSession({
+            projectId: this.projectId,
+            caseId: this.autoGenRow.id,
+            sourceType: this.autoGenForm.sourceType,
+            url: this.autoGenForm.sourceUrl,
+            sourceRef: this.autoGenForm.sourceUrl,
+            mockDocumentId: this.autoGenForm.mockDocumentId,
+            raw: this.autoGenForm.rawContent || undefined,
+            baseUrl: String(this.autoGenForm.baseUrl || '').trim(),
+            model: this.autoGenForm.model || undefined,
+            prompt: String(this.autoGenForm.prompt || '').trim() || undefined,
+            fetchAuth,
+            allowPrivate: true
+          })
+            .then(res => {
+              const d = (res && res.data) || {}
+              if (d.importError) {
+                this.$message.warning('会话已创建，文档导入失败：' + d.importError + '，可在工作室重试')
+              }
+              this.autoGenDialogVisible = false
+              this.$router.push({
+                path: '/test-platform/case/api-auto',
+                query: {
+                  sessionId: d.sessionId,
+                  projectId: this.projectId,
+                  caseId: this.autoGenRow.id
+                }
+              })
             })
-          })
-          .then(res => {
-            const msg = (res && (res.msg || res.message)) || '已提交生成任务'
-            this.$message.success(msg)
-            this.autoGenDialogVisible = false
-          })
-          .catch(() => {})
-          .finally(() => {
-            this.autoGenSubmitting = false
-          })
+            .catch(() => {})
+            .finally(() => {
+              this.autoGenSubmitting = false
+            })
+          return
+        }
+        this.autoGenDialogVisible = false
+        this.$router.push({
+          path: '/test-platform/case/ui-record',
+          query: {
+            projectId: this.projectId,
+            caseId: this.autoGenRow.id,
+            baseUrl: String(this.autoGenForm.baseUrl || '').trim(),
+            model: this.autoGenForm.model || undefined,
+            prompt: String(this.autoGenForm.prompt || '').trim() || undefined
+          }
+        })
       })
     },
     goEditor(row) {
@@ -3507,6 +3874,7 @@ export default {
         this.moduleQueryForm.projectId = this.selectedProjectId
         this.fetchModuleList()
         this.fetchList()
+        this.fetchAiQualitySummary()
         if (this.activeTab === 'ai-case-import') {
           this.fetchAiCaseList()
           Promise.all([
@@ -3822,6 +4190,18 @@ export default {
   font-size: 12px;
   color: #fbbf24;
 }
+.ai-gen-mode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  background: rgba(15, 23, 42, 0.35);
+  border-radius: 4px;
+}
+.ai-gen-mode-label { font-size: 12px; color: #94a3b8; }
+.ai-gen-mode-hint { font-size: 12px; color: #64748b; }
 .ai-case-import-tip {
   margin: 0 0 12px;
   padding: 10px 12px;

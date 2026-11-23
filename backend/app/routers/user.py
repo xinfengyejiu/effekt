@@ -209,6 +209,54 @@ async def user_ai_preference_clear(
         controller.close_session()
 
 
+@router.post("/ai-preference/activate")
+async def user_ai_preference_activate(
+    request: Request,
+    user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """切换当前启用的供应商配置"""
+    body = await request.json()
+    body = body or {}
+    if user and user.get('user_id') is not None:
+        body['userId'] = user.get('user_id')
+    controller = UserAiPreferenceController(body)
+    try:
+        from flask import g, has_app_context
+        if has_app_context() and user:
+            g.current_user_id = user.get('user_id')
+        ret, err = controller.preference_activate()
+        if err:
+            return api_failure(40009, msg=err)
+        return api_success(data=ret)
+    finally:
+        controller.close_session()
+
+
+@router.post("/ai-preference/delete")
+async def user_ai_preference_delete(
+    request: Request,
+    user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """删除一套供应商配置"""
+    body = await request.json()
+    body = body or {}
+    if user and user.get('user_id') is not None:
+        body['userId'] = user.get('user_id')
+    controller = UserAiPreferenceController(body)
+    try:
+        from flask import g, has_app_context
+        if has_app_context() and user:
+            g.current_user_id = user.get('user_id')
+        ret, err = controller.preference_delete()
+        if err:
+            return api_failure(40009, msg=err)
+        return api_success(data=ret)
+    finally:
+        controller.close_session()
+
+
 @router.post("/ai-preference/fetch-models")
 async def user_ai_preference_fetch_models(
     request: Request,

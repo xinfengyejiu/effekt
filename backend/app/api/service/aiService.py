@@ -1451,8 +1451,12 @@ class AIService:
 
     @staticmethod
     def chat_plain_stream(prompt, system_prompt=None, model_setting=None, read_timeout=60, max_tokens=None, user_id=None):
-        """通用短对话流式输出。yield 文本片段；异常时 yield 空并在末尾通过 StopIteration value 不方便，改为 yield {'__error__': err} 单次。
-        正常路径只 yield str 片段。失败时只 yield 一个 dict: {'error': '...'}。
+        """通用短对话流式输出。
+
+        yield:
+        - str：最终回答增量
+        - {'reasoning': str}：思考/推理增量（DeepSeek reasoning_content 等）
+        - {'error': str}：失败
         """
         try:
             from openai import OpenAI
@@ -1481,6 +1485,9 @@ class AIService:
                 or model_setting.get('max_tokens')
                 or min(int(AIConfig.OPENAI_MAX_TOKENS), 2048)
             )
+            model_l = (model or '').lower()
+            if any(x in model_l for x in ('reasoner', 'r1', 'thinking', 'deepseek-r', 'qwq')):
+                token_limit = max(token_limit, 4096)
             is_plan_key = '/plan/' in (api_base or '')
             request_base = AIService._normalize_plan_api_base(api_base) if is_plan_key else AIService._normalize_api_base(api_base)
             connect_timeout = min(float(AIConfig.CONNECT_TIMEOUT), 20.0)
@@ -1503,31 +1510,129 @@ class AIService:
                 except Exception as plan_exc:
                     yield {'error': '模型调用失败: {}'.format(plan_exc)}
                     return
+                reasoning_text, answer_text = AIService._split_think_content(text)
+                if reasoning_text:
+                    step = 48
+                    for i in range(0, len(reasoning_text), step):
+                        yield {'reasoning': reasoning_text[i:i + step]}
                 step = 24
-                for i in range(0, len(text), step):
-                    yield text[i:i + step]
+                for i in range(0, len(answer_text), step):
+                    yield answer_text[i:i + step]
                 return
             client = OpenAI(api_key=api_key, base_url=request_base, http_client=httpx.Client(timeout=timeout, trust_env=False))
-            stream = client.chat.completions.create(
-                model=model,
-                messages=[
+            create_kwargs = {
+                'model': model,
+                'messages': [
                     {"role": "system", "content": system_text},
                     {"role": "user", "content": user_text},
                 ],
-                max_tokens=token_limit,
-                temperature=temperature,
-                stream=True,
-            )
+                'max_tokens': token_limit,
+                'temperature': temperature,
+                'stream': True,
+            }
+            # 部分兼容网关支持显式打开思考；失败则回退普通流式
+            stream = None
+            last_err = None
+            for extra in (
+                {'extra_body': {'thinking': {'type': 'enabled'}}},
+                {'extra_body': {'enable_thinking': True}},
+                {},
+            ):
+                try:
+                    kwargs = dict(create_kwargs)
+                    kwargs.update(extra)
+                    stream = client.chat.completions.create(**kwargs)
+                    break
+                except Exception as create_exc:
+                    last_err = create_exc
+                    stream = None
+            if stream is None:
+                yield {'error': AIService._friendly_model_error(last_err)}
+                return
+
+            think_buf = ''
+            in_think = False
             for chunk in stream:
                 try:
-                    delta = chunk.choices[0].delta.content if chunk.choices else None
+                    delta = chunk.choices[0].delta if chunk.choices else None
                 except Exception:
                     delta = None
-                if delta:
-                    yield delta
+                if not delta:
+                    continue
+                reasoning = AIService._delta_reasoning_text(delta)
+                if reasoning:
+                    yield {'reasoning': reasoning}
+                content = getattr(delta, 'content', None)
+                if not content:
+                    continue
+                # 兼容把 <think> 写进 content 的模型
+                think_buf += content
+                while think_buf:
+                    if not in_think:
+                        start = think_buf.find('<think>')
+                        if start < 0:
+                            yield think_buf
+                            think_buf = ''
+                            break
+                        if start > 0:
+                            yield think_buf[:start]
+                        think_buf = think_buf[start + len('<think>'):]
+                        in_think = True
+                    else:
+                        end = think_buf.find('</think>')
+                        if end < 0:
+                            if think_buf:
+                                yield {'reasoning': think_buf}
+                                think_buf = ''
+                            break
+                        if end > 0:
+                            yield {'reasoning': think_buf[:end]}
+                        think_buf = think_buf[end + len('</think>'):]
+                        in_think = False
         except Exception as e:
             logger.error('chat_plain_stream 调用失败: %s', e)
-            yield {'error': '模型调用失败: {}'.format(e)}
+            yield {'error': AIService._friendly_model_error(e)}
+
+    @staticmethod
+    def _delta_reasoning_text(delta):
+        if delta is None:
+            return ''
+        for attr in ('reasoning_content', 'reasoning', 'thinking'):
+            val = getattr(delta, attr, None)
+            if isinstance(val, str) and val:
+                return val
+        extra = getattr(delta, 'model_extra', None)
+        if isinstance(extra, dict):
+            for key in ('reasoning_content', 'reasoning', 'thinking'):
+                val = extra.get(key)
+                if isinstance(val, str) and val:
+                    return val
+        return ''
+
+    @staticmethod
+    def _split_think_content(text):
+        raw = text or ''
+        match = re.search(r'<think>([\s\S]*?)</think>', raw, flags=re.IGNORECASE)
+        if not match:
+            return '', raw
+        reasoning = (match.group(1) or '').strip()
+        answer = (raw[:match.start()] + raw[match.end():]).strip()
+        return reasoning, answer
+
+    @staticmethod
+    def _friendly_model_error(exc):
+        msg = str(exc or '')
+        low = msg.lower()
+        if 'model_not_found' in low or 'not available for your current group' in low:
+            return (
+                '模型调用失败：当前供应商账号无权使用该模型（model_not_found）。'
+                '请在工作台点击「拉取模型」，改选列表中可用的对话模型后再试。\n原始错误：{}'.format(msg)
+            )
+        return '模型调用失败: {}'.format(msg)
+
+    @staticmethod
+    def chat_with_context(query, evidences, model_setting=None):
+        """需求问答 / 知识库：基于证据回答。"""
         try:
             from openai import OpenAI
             from config.ai_config import AIConfig
@@ -1535,39 +1640,69 @@ class AIService:
 
             evidences = evidences or []
             model_setting = model_setting or {}
-            api_key = AIConfig.get_api_key()
+            api_key = (
+                model_setting.get('apiKey')
+                or model_setting.get('api_key')
+                or AIConfig.get_api_key()
+            )
             if not api_key or api_key == '请替换为你的Meteor API Key':
                 return '', '未配置API密钥，请在.env中配置METEOR_API_KEY'
-            provider = model_setting.get('provider') or AIConfig.MODEL_PROVIDER
             api_base = model_setting.get('apiBase') or model_setting.get('api_base') or AIConfig.get_api_base()
             model = model_setting.get('model') or AIConfig.get_model()
-            temperature = float(model_setting.get('temperature') if model_setting.get('temperature') is not None else AIConfig.OPENAI_TEMPERATURE)
-            max_tokens = int(model_setting.get('maxTokens') or model_setting.get('max_tokens') or AIConfig.OPENAI_MAX_TOKENS)
-            # 通过 base URL 是否包含 /plan/ 来判断，不依赖 key 前缀（sk-5 开头的 key 也能正确识别）
-            is_plan_key = '/plan/' in api_base
-            request_base = AIService._normalize_plan_api_base(api_base) if is_plan_key else AIService._normalize_api_base(api_base)
-            timeout = httpx.Timeout(connect=AIConfig.CONNECT_TIMEOUT, read=AIConfig.READ_TIMEOUT, write=AIConfig.READ_TIMEOUT, pool=AIConfig.CONNECT_TIMEOUT)
+            temperature = float(
+                model_setting.get('temperature')
+                if model_setting.get('temperature') is not None
+                else AIConfig.OPENAI_TEMPERATURE
+            )
+            max_tokens = int(
+                model_setting.get('maxTokens')
+                or model_setting.get('max_tokens')
+                or AIConfig.OPENAI_MAX_TOKENS
+            )
+            is_plan_key = '/plan/' in (api_base or '')
+            request_base = (
+                AIService._normalize_plan_api_base(api_base)
+                if is_plan_key
+                else AIService._normalize_api_base(api_base)
+            )
+            timeout = httpx.Timeout(
+                connect=AIConfig.CONNECT_TIMEOUT,
+                read=AIConfig.READ_TIMEOUT,
+                write=AIConfig.READ_TIMEOUT,
+                pool=AIConfig.CONNECT_TIMEOUT,
+            )
             prompt = AIService._build_rag_prompt(query, evidences)
             if is_plan_key:
                 return AIService._create_plan_message(api_key, request_base, model, prompt, timeout), ''
-            client = OpenAI(api_key=api_key, base_url=request_base, http_client=httpx.Client(timeout=timeout, trust_env=False))
+            client = OpenAI(
+                api_key=api_key,
+                base_url=request_base,
+                http_client=httpx.Client(timeout=timeout, trust_env=False),
+            )
             response = client.chat.completions.create(
                 model=model,
                 messages=[
-                    {"role": "system", "content": "你是测试平台的需求问答助手。只要 evidence-list 非空，必须优先依据证据内容回答，并按引用编号标注；不能在已有证据时笼统回答‘未找到充分依据’。证据确实没有覆盖问题时，再说明不足项。"},
-                    {"role": "user", "content": prompt}
+                    {
+                        "role": "system",
+                        "content": (
+                            "你是测试平台的需求问答助手。只要 evidence-list 非空，必须优先依据证据内容回答，"
+                            "并按引用编号标注；不能在已有证据时笼统回答‘未找到充分依据’。"
+                            "证据确实没有覆盖问题时，再说明不足项。"
+                        ),
+                    },
+                    {"role": "user", "content": prompt},
                 ],
                 max_tokens=max_tokens,
-                temperature=temperature
+                temperature=temperature,
             )
-            return response.choices[0].message.content, ''
+            return AIService._extract_chat_message_text(response), ''
         except Exception as e:
-            logger.error(f'知识库问答失败: {str(e)}')
+            logger.error('知识库问答失败: %s', e)
             logger.error(traceback.format_exc())
-            return '', f'模型调用失败: {str(e)}'
+            return '', '模型调用失败: {}'.format(e)
 
     @staticmethod
-    def chat_with_image(prompt, image_bytes, mime_type='image/png', model_setting=None):
+    def chat_with_image(prompt, image_bytes, mime_type='image/png', model_setting=None, user_id=None):
         """多模态识图问答；失败时返回错误信息供业务降级。"""
         try:
             import base64
@@ -1575,10 +1710,14 @@ class AIService:
             from config.ai_config import AIConfig
             import httpx
 
-            model_setting = model_setting or {}
-            api_key = AIConfig.get_api_key()
+            model_setting = AIService.resolve_model_setting(model_setting, user_id=user_id)
+            api_key = (
+                model_setting.get('apiKey')
+                or model_setting.get('api_key')
+                or AIConfig.get_api_key()
+            )
             if not api_key or api_key == '请替换为你的Meteor API Key':
-                return '', '未配置API密钥，请在.env中配置METEOR_API_KEY'
+                return '', '未配置API密钥，请在个人中心配置 Key，或在.env中配置METEOR_API_KEY'
             api_base = model_setting.get('apiBase') or model_setting.get('api_base') or AIConfig.get_api_base()
             model = model_setting.get('model') or AIConfig.get_model()
             temperature = float(
@@ -2476,9 +2615,20 @@ RULE.md 要求：必须包含 YAML frontmatter，至少包含 name 和 descripti
         skill_contexts = template.get('skill_contexts') or []
         rule_contexts = template.get('rule_contexts') or []
         existing_case_context = template.get('existing_case_context') or ''
-        if not skill_contexts and not rule_contexts and not existing_case_context:
+        node_instruction = (
+            template.get('node_instruction')
+            or template.get('instruction')
+            or template.get('promptTemplate')
+            or template.get('prompt')
+            or ''
+        )
+        node_instruction = str(node_instruction).strip()
+        if not skill_contexts and not rule_contexts and not existing_case_context and not node_instruction:
             return ''
         parts = ['<selected-generation-context>']
+        if node_instruction:
+            parts.append('请优先遵循当前工作流节点的针对性描述（结合所选 Skill 完成本节点能力）：')
+            parts.append('<node-instruction>\n{}\n</node-instruction>'.format(node_instruction))
         if skill_contexts:
             parts.append('请在生成测试用例时结合以下用户指定 Skill：')
             for item in skill_contexts:

@@ -211,6 +211,139 @@
               @current-change="handleCodePrdCurrentChange">
             </el-pagination>
           </div>
+
+          <el-divider content-position="left">代码转单元测试（生成可下载的单测源码，不入库用例树）</el-divider>
+          <el-alert
+            title="与「AI生成用例」不同：这里根据仓库源码生成 pytest / JUnit5 / Jest 测试文件，可预览并下载 zip；不会写入测试用例库。"
+            type="info"
+            :closable="false"
+            show-icon
+            style="margin-bottom: 12px;" />
+          <div class="toolbar-wrap hook-toolbar">
+            <div class="hook-toolbar-left" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <el-select v-model="unitTestGitRepoId" filterable clearable placeholder="选择仓库" size="small" style="width: 200px;" @change="onUnitTestRepoChange">
+                <el-option
+                  v-for="repo in gitRepos"
+                  :key="repo.id || repo.repoUrl"
+                  :label="(repo.name || '仓库') + (repo.isPrimary ? '（主仓）' : '')"
+                  :value="repo.id" />
+              </el-select>
+              <el-select v-model="unitTestBranch" filterable placeholder="分支" size="small" style="width: 180px;" @change="onUnitTestBranchChange" @focus="loadUnitTestBranches">
+                <el-option v-for="branch in unitTestBranches" :key="branch" :label="branch" :value="branch" />
+              </el-select>
+              <el-select
+                v-model="unitTestCommitSha"
+                filterable
+                clearable
+                placeholder="选择提交（按该提交新增功能生成）"
+                size="small"
+                style="width: 360px;"
+                :loading="unitTestCommitsLoading"
+                @focus="loadUnitTestCommits">
+                <el-option
+                  v-for="c in unitTestCommits"
+                  :key="c.sha"
+                  :label="(c.shortSha || c.sha.slice(0, 7)) + ' · ' + (c.message || '')"
+                  :value="c.sha">
+                  <span style="float:left;color:#8492a6;font-size:12px;margin-right:8px;">{{ c.shortSha || (c.sha || '').slice(0, 7) }}</span>
+                  <span style="font-size:12px;">{{ c.message }}</span>
+                </el-option>
+              </el-select>
+              <el-select v-model="unitTestFramework" size="small" style="width: 140px;">
+                <el-option label="pytest" value="pytest" />
+                <el-option label="JUnit5" value="junit5" />
+                <el-option label="Jest" value="jest" />
+              </el-select>
+              <el-checkbox v-model="unitTestAutoRun" style="margin-left:4px;">生成后自动跑测</el-checkbox>
+            </div>
+            <div>
+              <el-button size="small" :loading="unitTestDetecting" @click="detectUnitTestCandidates">扫描候选</el-button>
+              <el-button type="primary" size="small" :loading="unitTestGenerating" @click="generateUnitTest">生成单测</el-button>
+              <el-button
+                v-if="unitTestActiveRecordId && unitTestProgressVisible && unitTestProgressPercent < 100"
+                size="small"
+                type="danger"
+                plain
+                @click="cancelUnitTest">取消</el-button>
+            </div>
+          </div>
+          <div class="code-prd-prompt-wrap">
+            <el-input
+              v-model="unitTestPromptAppend"
+              type="textarea"
+              :rows="2"
+              maxlength="2000"
+              show-word-limit
+              placeholder="可选：补充提示词；选择提交后将只针对该提交变更的源码生成单测" />
+          </div>
+          <div v-if="unitTestCandidates.length" style="margin-bottom: 12px;">
+            <div style="margin-bottom: 6px; color: #606266; font-size: 13px;">
+              候选源文件（勾选后参与生成；不勾选则自动取扫描结果前 {{ unitTestMaxFiles }} 个）
+              <span v-if="unitTestLanguage"> · 识别语言：{{ unitTestLanguage }}</span>
+            </div>
+            <el-table
+              ref="unitTestCandidateTable"
+              :data="unitTestCandidates"
+              border
+              size="mini"
+              max-height="220"
+              @selection-change="onUnitTestCandidateSelection">
+              <el-table-column type="selection" width="45" />
+              <el-table-column prop="path" label="路径" min-width="280" show-overflow-tooltip />
+              <el-table-column prop="score" label="评分" width="70" />
+              <el-table-column prop="chars" label="字符" width="80" />
+            </el-table>
+          </div>
+          <div v-if="unitTestProgressVisible" class="code-prd-progress-wrap">
+            <div class="code-prd-progress-head">
+              <span>{{ unitTestProgressTitle }}</span>
+              <span class="code-prd-progress-status">{{ unitTestProgressText }}</span>
+            </div>
+            <el-progress
+              :percentage="unitTestProgressPercent"
+              :status="unitTestProgressStatus"
+              :stroke-width="8" />
+          </div>
+          <el-table v-loading="unitTestLoading" :data="unitTestRecords" border size="small">
+            <el-table-column prop="framework" label="框架" width="90" />
+            <el-table-column prop="repo_url" label="仓库地址" min-width="200" show-overflow-tooltip>
+              <template slot-scope="scope">{{ scope.row.repo_url || scope.row.repoUrl || '-' }}</template>
+            </el-table-column>
+            <el-table-column prop="branch" label="分支" width="120" show-overflow-tooltip />
+            <el-table-column label="状态" width="100">
+              <template slot-scope="scope">
+                <el-tag size="mini" :type="unitTestStatusType(scope.row.status)">{{ unitTestStatusLabel(scope.row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="创建时间" width="170">
+              <template slot-scope="scope">{{ scope.row.created_time || scope.row.createdTime || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="提交" width="110" show-overflow-tooltip>
+              <template slot-scope="scope">
+                {{ (scope.row.commit_sha || scope.row.commitSha || '-').toString().slice(0, 8) }}
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="280" fixed="right">
+              <template slot-scope="scope">
+                <el-button type="text" size="small" @click="openUnitTestDetail(scope.row)">
+                  {{ Number(scope.row.status) === 3 ? '查看错误' : '查看' }}
+                </el-button>
+                <el-button type="text" size="small" :disabled="Number(scope.row.status) !== 2" @click="runUnitTest(scope.row)">跑测</el-button>
+                <el-button type="text" size="small" :disabled="Number(scope.row.status) !== 2" @click="downloadUnitTestZip(scope.row)">下载zip</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div style="margin-top: 16px; text-align: right;">
+            <el-pagination
+              :current-page="unitTestPageNo"
+              :page-size="unitTestPageSize"
+              :page-sizes="[10, 20, 50]"
+              :total="unitTestTotal"
+              layout="total, sizes, prev, pager, next, jumper"
+              @size-change="handleUnitTestSizeChange"
+              @current-change="handleUnitTestCurrentChange">
+            </el-pagination>
+          </div>
         </el-tab-pane>
       </el-tabs>
     </page-section>
@@ -368,6 +501,68 @@
         <el-button type="primary" size="small" :disabled="Number(codePrdDetail.status) !== 2" @click="downloadCodePrdDocx(codePrdDetail)">导出docx</el-button>
       </span>
     </el-dialog>
+    <el-dialog title="单元测试产物" :visible.sync="unitTestDetailVisible" width="900px" class="code-prd-detail-dialog">
+      <div v-loading="unitTestDetailLoading">
+        <div v-if="unitTestRunResult && unitTestRunResult.status" class="unit-test-run-box">
+          <div class="unit-test-run-head">
+            <el-tag size="mini" :type="unitTestRunStatusType(unitTestRunResult.status)">
+              {{ unitTestRunStatusLabel(unitTestRunResult.status) }}
+            </el-tag>
+            <span>exit={{ unitTestRunResult.exitCode }} · {{ unitTestRunResult.durationMs || 0 }}ms</span>
+            <span class="unit-test-run-cmd">{{ unitTestRunResult.command }}</span>
+          </div>
+          <pre class="unit-test-run-log">{{ (unitTestRunResult.stdout || '') + (unitTestRunResult.stderr ? ('\n[stderr]\n' + unitTestRunResult.stderr) : '') || '暂无输出' }}</pre>
+        </div>
+        <el-alert
+          v-if="unitTestDetailWarning"
+          :title="unitTestDetailWarning"
+          type="warning"
+          :closable="false"
+          show-icon
+          style="margin-bottom: 10px;" />
+        <el-alert
+          v-if="unitTestSkippedList.length"
+          type="info"
+          :closable="false"
+          show-icon
+          style="margin-bottom: 10px;"
+          :title="'已跳过 ' + unitTestSkippedList.length + ' 个文件（多为 script setup 且无导出的 Vue 组件）'">
+          <div style="max-height: 96px; overflow: auto; font-size: 12px; line-height: 1.5;">
+            <div v-for="(s, idx) in unitTestSkippedList" :key="idx">{{ s }}</div>
+          </div>
+        </el-alert>
+        <div
+          v-if="unitTestHardError"
+          class="code-prd-error">{{ unitTestHardError }}</div>
+        <div class="unit-test-detail-layout">
+          <div class="unit-test-file-list">
+            <div
+              v-for="f in unitTestDetailFiles"
+              :key="f.path"
+              class="unit-test-file-item"
+              :class="{ active: unitTestPreviewPath === f.path }"
+              @click="loadUnitTestFile(f.path)">
+              {{ f.path }}
+            </div>
+            <div v-if="!unitTestDetailFiles.length" class="unit-test-empty">暂无文件</div>
+          </div>
+          <pre class="unit-test-preview">{{ unitTestPreviewContent || '选择左侧文件预览' }}</pre>
+        </div>
+      </div>
+      <span slot="footer">
+        <el-button
+          size="small"
+          :loading="unitTestRunning"
+          :disabled="Number(unitTestDetail.status) !== 2"
+          @click="runUnitTest(unitTestDetail)">重新跑测</el-button>
+        <el-button
+          size="small"
+          type="primary"
+          :disabled="Number(unitTestDetail.status) !== 2"
+          @click="downloadUnitTestZip(unitTestDetail)">下载 zip</el-button>
+        <el-button size="small" @click="unitTestDetailVisible = false">关闭</el-button>
+      </span>
+    </el-dialog>
   </div>
 </template>
 
@@ -394,6 +589,16 @@ import {
   getProjectGitRepos,
   saveProjectGitRepo,
   deleteProjectGitRepo,
+  detectProjectUnitTest,
+  getProjectUnitTestCommits,
+  generateProjectUnitTest,
+  runProjectUnitTest,
+  getProjectUnitTestList,
+  getProjectUnitTestDetail,
+  getProjectUnitTestProgress,
+  getProjectUnitTestFile,
+  exportProjectUnitTestZip,
+  cancelProjectUnitTest,
   updateEnvironment,
   updateProjectHook
 } from '@/api/projectApi'
@@ -538,7 +743,45 @@ export default {
       codePrdProgressStatus: null,
       codePrdDetailVisible: false,
       codePrdDetailLoading: false,
-      codePrdDetail: {}
+      codePrdDetail: {},
+      unitTestGitRepoId: null,
+      unitTestBranch: '',
+      unitTestBranches: [],
+      unitTestCommitSha: '',
+      unitTestCommits: [],
+      unitTestCommitsLoading: false,
+      unitTestFramework: 'pytest',
+      unitTestAutoRun: true,
+      unitTestPromptAppend: '',
+      unitTestLanguage: '',
+      unitTestMaxFiles: 40,
+      unitTestCandidates: [],
+      unitTestSelectedPaths: [],
+      unitTestDetecting: false,
+      unitTestGenerating: false,
+      unitTestRunning: false,
+      unitTestLoading: false,
+      unitTestRecords: [],
+      unitTestPageNo: 1,
+      unitTestPageSize: 10,
+      unitTestTotal: 0,
+      unitTestRefreshTimer: null,
+      unitTestActiveRecordId: null,
+      unitTestProgressVisible: false,
+      unitTestProgressPercent: 0,
+      unitTestProgressText: '',
+      unitTestProgressTitle: '单元测试生成进度',
+      unitTestProgressStatus: null,
+      unitTestDetailVisible: false,
+      unitTestDetailLoading: false,
+      unitTestDetail: {},
+      unitTestDetailFiles: [],
+      unitTestPreviewPath: '',
+      unitTestPreviewContent: '',
+      unitTestRunResult: null,
+      unitTestSkippedList: [],
+      unitTestDetailWarning: '',
+      unitTestHardError: ''
     }
   },
   methods: {
@@ -761,6 +1004,7 @@ export default {
               this.codePrdGenerateBranch = primary.defaultBranch || ''
             }
           }
+          this.ensureUnitTestRepoSelected()
         })
         .catch(() => { this.gitRepos = [] })
         .finally(() => { this.gitRepoLoading = false })
@@ -1019,6 +1263,339 @@ export default {
     handleCodePrdCurrentChange(val) {
       this.codePrdPageNo = val
       this.fetchCodePrdRecords()
+    },
+    unitTestStatusLabel(status) {
+      const map = { 0: '待生成', 1: '生成中', 2: '成功', 3: '失败' }
+      return map[Number(status)] || status || '-'
+    },
+    unitTestStatusType(status) {
+      const map = { 0: 'info', 1: 'warning', 2: 'success', 3: 'danger' }
+      return map[Number(status)] || 'info'
+    },
+    ensureUnitTestRepoSelected() {
+      if (this.unitTestGitRepoId || !this.gitRepos.length) return
+      const primary = this.gitRepos.find(r => r.isPrimary) || this.gitRepos[0]
+      if (primary) {
+        this.unitTestGitRepoId = primary.id
+        this.unitTestBranch = primary.defaultBranch || primary.default_branch || 'master'
+      }
+    },
+    onUnitTestRepoChange() {
+      const repo = this.gitRepos.find(r => String(r.id) === String(this.unitTestGitRepoId))
+      if (repo) {
+        this.unitTestBranch = repo.defaultBranch || repo.default_branch || this.unitTestBranch || 'master'
+      }
+      this.unitTestCandidates = []
+      this.unitTestSelectedPaths = []
+      this.unitTestCommitSha = ''
+      this.unitTestCommits = []
+      this.loadUnitTestBranches()
+    },
+    onUnitTestBranchChange() {
+      this.unitTestCommitSha = ''
+      this.unitTestCommits = []
+      this.unitTestCandidates = []
+      this.loadUnitTestCommits()
+    },
+    loadUnitTestBranches() {
+      const repo = this.gitRepos.find(r => String(r.id) === String(this.unitTestGitRepoId))
+      const repoUrl = (repo && (repo.repoUrl || repo.repo_url)) || ''
+      if (!repoUrl) return
+      getProjectCodePrdBranches({ projectId: this.getProjectId(), repoUrl }).then(res => {
+        const data = (res && res.data) || res || {}
+        this.unitTestBranches = data.list || data || []
+        if (!this.unitTestBranch && this.unitTestBranches.length) {
+          this.unitTestBranch = this.unitTestBranches[0]
+        }
+      }).catch(() => {
+        this.unitTestBranches = []
+      })
+    },
+    loadUnitTestCommits() {
+      this.ensureUnitTestRepoSelected()
+      if (!this.unitTestBranch) return
+      this.unitTestCommitsLoading = true
+      getProjectUnitTestCommits({
+        projectId: this.getProjectId(),
+        gitRepoId: this.unitTestGitRepoId,
+        branch: this.unitTestBranch,
+        limit: 30
+      }).then(res => {
+        const data = (res && res.data) || res || {}
+        this.unitTestCommits = data.list || []
+      }).catch(() => {
+        this.unitTestCommits = []
+      }).finally(() => {
+        this.unitTestCommitsLoading = false
+      })
+    },
+    onUnitTestCandidateSelection(rows) {
+      this.unitTestSelectedPaths = (rows || []).map(r => r.path).filter(Boolean)
+    },
+    detectUnitTestCandidates() {
+      this.ensureUnitTestRepoSelected()
+      if (!this.unitTestGitRepoId && !this.gitRepos.length) {
+        this.$message.warning('请先添加代码仓库')
+        return
+      }
+      if (!this.unitTestBranch) {
+        this.$message.warning('请选择分支')
+        return
+      }
+      this.unitTestDetecting = true
+      detectProjectUnitTest({
+        projectId: Number(this.getProjectId()),
+        gitRepoId: this.unitTestGitRepoId,
+        branch: this.unitTestBranch,
+        framework: this.unitTestFramework,
+        commitSha: this.unitTestCommitSha || undefined
+      }).then(res => {
+        const data = (res && res.data) || res || {}
+        const prevFw = this.unitTestFramework
+        this.unitTestLanguage = data.language || ''
+        this.unitTestFramework = data.framework || this.unitTestFramework
+        this.unitTestMaxFiles = data.maxFiles || 40
+        this.unitTestCandidates = data.candidates || []
+        this.unitTestSelectedPaths = []
+        let tip = this.unitTestCommitSha
+          ? '该提交变更候选 ' + this.unitTestCandidates.length + ' 个文件'
+          : '扫描完成，共 ' + this.unitTestCandidates.length + ' 个候选文件'
+        if (data.frameworkSwitched || (prevFw && data.framework && prevFw !== data.framework)) {
+          tip += '；已按提交内容自动切换框架为 ' + data.framework
+        }
+        this.$message.success(tip)
+      }).catch(err => {
+        this.$message.error((err && err.message) || '扫描失败')
+      }).finally(() => {
+        this.unitTestDetecting = false
+      })
+    },
+    startUnitTestProgress(recordId) {
+      this.unitTestActiveRecordId = recordId || null
+      this.unitTestProgressVisible = true
+      this.unitTestProgressPercent = 10
+      this.unitTestProgressStatus = null
+      this.unitTestProgressTitle = '单元测试生成进度'
+      this.unitTestProgressText = '任务已创建，等待后台开始生成'
+    },
+    syncUnitTestProgressFromList() {
+      const active = this.unitTestActiveRecordId
+        ? this.unitTestRecords.find(item => String(item.id) === String(this.unitTestActiveRecordId))
+        : this.unitTestRecords.find(item => Number(item.status) === 1)
+      if (!active) return
+      this.unitTestActiveRecordId = active.id
+      this.unitTestProgressVisible = true
+      const status = Number(active.status)
+      if (status === 0) {
+        this.unitTestProgressStatus = null
+        this.unitTestProgressPercent = Math.max(this.unitTestProgressPercent, 10)
+        this.unitTestProgressText = '任务已创建，等待后台开始生成'
+      } else if (status === 1) {
+        this.pollUnitTestProgress(active.id)
+      } else if (status === 2) {
+        this.unitTestProgressPercent = 100
+        this.unitTestProgressStatus = 'success'
+        this.unitTestProgressText = '生成完成，可查看或下载 zip'
+      } else if (status === 3) {
+        this.unitTestProgressPercent = 100
+        this.unitTestProgressStatus = 'exception'
+        this.unitTestProgressText = '生成失败或已取消，请查看错误信息'
+      }
+    },
+    pollUnitTestProgress(recordId) {
+      getProjectUnitTestProgress({ recordId }).then(res => {
+        const data = (res && res.data) || res || {}
+        this.unitTestProgressVisible = true
+        this.unitTestProgressPercent = Number(data.percent != null ? data.percent : this.unitTestProgressPercent)
+        const p = data.progress || {}
+        this.unitTestProgressText = p.message || ('进度 ' + (p.done || 0) + '/' + (p.total || 0))
+        if (Number(data.status) === 2) {
+          this.unitTestProgressPercent = 100
+          this.unitTestProgressStatus = 'success'
+        } else if (Number(data.status) === 3) {
+          this.unitTestProgressPercent = 100
+          this.unitTestProgressStatus = 'exception'
+          this.unitTestProgressText = data.errorMessage || this.unitTestProgressText
+        } else {
+          this.unitTestProgressStatus = null
+        }
+      }).catch(() => {})
+    },
+    scheduleUnitTestRefresh() {
+      if (this.unitTestRefreshTimer) {
+        clearTimeout(this.unitTestRefreshTimer)
+        this.unitTestRefreshTimer = null
+      }
+      const hasRunning = this.unitTestRecords.some(item => Number(item.status) === 0 || Number(item.status) === 1)
+      const should = hasRunning || (this.unitTestProgressVisible && this.unitTestProgressPercent < 100)
+      if (!should) return
+      this.unitTestRefreshTimer = setTimeout(() => {
+        this.fetchUnitTestRecords(true)
+      }, 4000)
+    },
+    fetchUnitTestRecords(silent) {
+      if (!silent) this.unitTestLoading = true
+      getProjectUnitTestList({
+        projectId: this.getProjectId(),
+        pageNo: this.unitTestPageNo,
+        pageSize: this.unitTestPageSize
+      }).then(res => {
+        const data = (res && res.data) || res || {}
+        this.unitTestRecords = data.list || data.items || []
+        this.unitTestTotal = data.total || data.totalCount || this.unitTestRecords.length
+        this.syncUnitTestProgressFromList()
+        this.scheduleUnitTestRefresh()
+      }).catch(() => {
+        this.unitTestRecords = []
+        this.unitTestTotal = 0
+      }).finally(() => {
+        this.unitTestLoading = false
+      })
+    },
+    generateUnitTest() {
+      this.ensureUnitTestRepoSelected()
+      if (!this.unitTestGitRepoId && !this.gitRepos.length) {
+        this.$message.warning('请先添加代码仓库')
+        return
+      }
+      if (!this.unitTestBranch) {
+        this.$message.warning('请选择分支')
+        return
+      }
+      this.unitTestGenerating = true
+      generateProjectUnitTest({
+        projectId: Number(this.getProjectId()),
+        gitRepoId: this.unitTestGitRepoId,
+        branch: this.unitTestBranch,
+        framework: this.unitTestFramework,
+        selectedPaths: this.unitTestSelectedPaths,
+        promptAppend: this.unitTestPromptAppend,
+        commitSha: this.unitTestCommitSha || undefined,
+        autoRun: this.unitTestAutoRun
+      }).then(res => {
+        const data = (res && res.data) || {}
+        this.$message.success(this.unitTestCommitSha ? '已按提交启动生成（完成后将自动跑测）' : '单元测试生成任务已启动')
+        this.startUnitTestProgress(data.id || data.recordId)
+        this.unitTestPageNo = 1
+        this.fetchUnitTestRecords()
+      }).catch(err => {
+        this.unitTestProgressVisible = true
+        this.unitTestProgressPercent = 100
+        this.unitTestProgressStatus = 'exception'
+        this.unitTestProgressText = (err && err.message) || '任务启动失败'
+        this.fetchUnitTestRecords()
+      }).finally(() => {
+        this.unitTestGenerating = false
+      })
+    },
+    cancelUnitTest() {
+      if (!this.unitTestActiveRecordId) return
+      cancelProjectUnitTest({ recordId: this.unitTestActiveRecordId }).then(() => {
+        this.$message.success('已取消')
+        this.fetchUnitTestRecords()
+      }).catch(err => {
+        this.$message.error((err && err.message) || '取消失败')
+      })
+    },
+    unitTestRunStatusLabel(status) {
+      const map = { passed: '通过', failed: '失败', error: '执行异常' }
+      return map[status] || status || '-'
+    },
+    unitTestRunStatusType(status) {
+      const map = { passed: 'success', failed: 'danger', error: 'warning' }
+      return map[status] || 'info'
+    },
+    openUnitTestDetail(row) {
+      const id = row && (row.id || row.recordId)
+      if (!id) return
+      this.unitTestDetailVisible = true
+      this.unitTestDetailLoading = true
+      this.unitTestPreviewPath = ''
+      this.unitTestPreviewContent = ''
+      this.unitTestRunResult = null
+      this.unitTestSkippedList = []
+      this.unitTestDetailWarning = ''
+      this.unitTestHardError = ''
+      getProjectUnitTestDetail({ recordId: id }).then(res => {
+        this.unitTestDetail = (res && res.data) || res || {}
+        this.unitTestDetailFiles = this.unitTestDetail.files || []
+        this.unitTestRunResult = this.unitTestDetail.runResult || null
+        this.unitTestSkippedList = this.unitTestDetail.skipped || []
+        this.unitTestDetailWarning = this.unitTestDetail.warning || ''
+        const hard = this.unitTestDetail.error_message || this.unitTestDetail.errorMessage || ''
+        // 跑测已通过时，不把历史「部分失败」当主错误
+        if (this.unitTestRunResult && this.unitTestRunResult.status === 'passed') {
+          this.unitTestHardError = ''
+          if (!this.unitTestDetailWarning && /跳过|Vue|部分/.test(hard)) {
+            this.unitTestDetailWarning = hard
+          } else if (hard && !/跳过|Vue|部分/.test(hard)) {
+            this.unitTestHardError = hard
+          }
+        } else {
+          this.unitTestHardError = hard
+        }
+        if (this.unitTestDetailFiles.length) {
+          this.loadUnitTestFile(this.unitTestDetailFiles[0].path)
+        }
+      }).finally(() => {
+        this.unitTestDetailLoading = false
+      })
+    },
+    runUnitTest(row) {
+      const id = row && (row.id || row.recordId)
+      if (!id) return
+      this.unitTestRunning = true
+      runProjectUnitTest({ recordId: id, async: true }).then(() => {
+        this.$message.success('跑测任务已启动，稍后在详情中查看结果')
+        this.unitTestActiveRecordId = id
+        this.unitTestProgressVisible = true
+        this.unitTestProgressText = '正在执行单测…'
+        this.scheduleUnitTestRefresh()
+        setTimeout(() => {
+          this.fetchUnitTestRecords(true)
+          if (this.unitTestDetailVisible) {
+            this.openUnitTestDetail({ id })
+          }
+        }, 2500)
+      }).catch(err => {
+        this.$message.error((err && err.message) || '跑测启动失败')
+      }).finally(() => {
+        this.unitTestRunning = false
+      })
+    },
+    loadUnitTestFile(path) {
+      const id = this.unitTestDetail.id || this.unitTestDetail.recordId
+      if (!id || !path) return
+      this.unitTestPreviewPath = path
+      getProjectUnitTestFile({ recordId: id, path }).then(res => {
+        const data = (res && res.data) || res || {}
+        this.unitTestPreviewContent = data.content || ''
+      }).catch(() => {
+        this.unitTestPreviewContent = '读取失败'
+      })
+    },
+    downloadUnitTestZip(row) {
+      const id = row && (row.id || row.recordId)
+      if (!id) return
+      exportProjectUnitTestZip({ recordId: id }).then(blob => {
+        const url = window.URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = 'unit-tests-' + id + '.zip'
+        document.body.appendChild(a)
+        a.click()
+        document.body.removeChild(a)
+        window.URL.revokeObjectURL(url)
+      })
+    },
+    handleUnitTestSizeChange(val) {
+      this.unitTestPageSize = val
+      this.unitTestPageNo = 1
+      this.fetchUnitTestRecords()
+    },
+    handleUnitTestCurrentChange(val) {
+      this.unitTestPageNo = val
+      this.fetchUnitTestRecords()
     },
     fetchData() {
       const projectId = this.getProjectId()
@@ -1306,11 +1883,16 @@ export default {
     this.fetchHooks()
     this.fetchCodePrdConfig()
     this.fetchCodePrdRecords()
+    this.fetchUnitTestRecords()
   },
   beforeDestroy() {
     if (this.codePrdRefreshTimer) {
       clearTimeout(this.codePrdRefreshTimer)
       this.codePrdRefreshTimer = null
+    }
+    if (this.unitTestRefreshTimer) {
+      clearTimeout(this.unitTestRefreshTimer)
+      this.unitTestRefreshTimer = null
     }
   }
 }
@@ -1396,5 +1978,92 @@ export default {
 .code-prd-error {
   margin-bottom: 10px;
   color: #f56c6c;
+}
+
+.unit-test-detail-layout {
+  display: flex;
+  gap: 12px;
+  min-height: 360px;
+}
+
+.unit-test-file-list {
+  width: 280px;
+  border: 1px solid #ebeef5;
+  overflow: auto;
+  max-height: 480px;
+}
+
+.unit-test-file-item {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: #606266;
+  cursor: pointer;
+  border-bottom: 1px solid #f2f3f5;
+  word-break: break-all;
+}
+
+.unit-test-file-item:hover,
+.unit-test-file-item.active {
+  background: #ecf5ff;
+  color: #409eff;
+}
+
+.unit-test-empty {
+  padding: 12px;
+  color: #909399;
+  font-size: 12px;
+}
+
+.unit-test-preview {
+  flex: 1;
+  margin: 0;
+  max-height: 480px;
+  overflow: auto;
+  padding: 12px;
+  background: #f8fafc;
+  border: 1px solid #ebeef5;
+  border-radius: 4px;
+  font-family: Consolas, Monaco, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.unit-test-run-box {
+  margin-bottom: 12px;
+  border: 1px solid #ebeef5;
+  border-radius: 4px;
+  background: #fafafa;
+}
+
+.unit-test-run-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: #606266;
+  flex-wrap: wrap;
+}
+
+.unit-test-run-cmd {
+  color: #909399;
+  word-break: break-all;
+}
+
+.unit-test-run-log {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-top: 1px solid #ebeef5;
+  background: #111827;
+  color: #e5e7eb;
+  font-family: Consolas, Monaco, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 </style>

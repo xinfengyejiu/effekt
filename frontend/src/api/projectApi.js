@@ -220,3 +220,107 @@ export function generateProjectCodePrd(data) {
 export function exportProjectCodePrdDocx(params) {
   return download('/project/code-prd/export-docx', params)
 }
+
+export function detectProjectUnitTest(data) {
+  return request({
+    url: '/project/unit-test/detect',
+    method: 'post',
+    data: data || {},
+    timeout: 360000
+  })
+}
+
+export function getProjectUnitTestCommits(params) {
+  return request({
+    url: '/project/unit-test/commits',
+    method: 'get',
+    params: Object.assign({ limit: 30 }, params || {}),
+    timeout: 120000
+  })
+}
+
+export function generateProjectUnitTest(data) {
+  return request({
+    url: '/project/unit-test/generate',
+    method: 'post',
+    data: data || {},
+    timeout: 360000
+  })
+}
+
+export function runProjectUnitTest(data) {
+  return request({
+    url: '/project/unit-test/run',
+    method: 'post',
+    data: data || {},
+    timeout: 360000
+  })
+}
+
+export function getProjectUnitTestList(params) {
+  return request({
+    url: '/project/unit-test/list',
+    method: 'get',
+    params: Object.assign({ pageNo: 1, pageSize: 10 }, params || {})
+  })
+}
+
+export function getProjectUnitTestDetail(params) {
+  return request({
+    url: '/project/unit-test/detail',
+    method: 'get',
+    params: params || {}
+  })
+}
+
+export function getProjectUnitTestProgress(params) {
+  return request({
+    url: '/project/unit-test/progress',
+    method: 'get',
+    params: params || {}
+  })
+}
+
+export function getProjectUnitTestFile(params) {
+  return request({
+    url: '/project/unit-test/file',
+    method: 'get',
+    params: params || {}
+  })
+}
+
+export function exportProjectUnitTestZip(params) {
+  return download('/project/unit-test/export-zip', params)
+}
+
+export function cancelProjectUnitTest(data) {
+  return request({
+    url: '/project/unit-test/cancel',
+    method: 'post',
+    data: data || {}
+  })
+}
+
+export function getProjectQualityDashboard(projectId, params) {
+  return request({
+    url: '/project/' + projectId + '/quality-dashboard',
+    method: 'get',
+    params: params || {}
+  })
+}
+
+export function getProjectReleaseChecklist(projectId, params) {
+  return request({
+    url: '/project/' + projectId + '/release-checklist',
+    method: 'get',
+    params: params || {}
+  })
+}
+
+export function createProjectReleaseChecklist(projectId, data) {
+  return request({
+    url: '/project/' + projectId + '/release-checklist',
+    method: 'post',
+    data: data || {}
+  })
+}

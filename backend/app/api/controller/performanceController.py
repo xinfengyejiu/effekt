@@ -30,6 +30,8 @@ from ..model.performanceModel import (
     PerformanceTestMachine,
 )
 from ..service.aiService import AIService
+from ..service.performanceMonitorProbeService import PerformanceMonitorProbeService
+from ..service.performanceServerMonitorService import PerformanceServerMonitorService
 from ..service.performanceService import PerformanceService
 
 
@@ -499,12 +501,24 @@ JSON 格式：{output_schema}
         ext = self._get(req_data, 'ext', default={}) or {}
         if not isinstance(ext, dict):
             ext = {'raw': ext}
+        monitor_source_ids = self._get(req_data, 'monitorSourceIds', 'monitor_source_ids')
+        if monitor_source_ids is None and isinstance(ext, dict):
+            monitor_source_ids = ext.get('monitorSourceIds') or ext.get('monitor_source_ids')
+        tool_options = self._get(req_data, 'toolOptionsJson', 'tool_options_json', default={}) or {}
+        if isinstance(tool_options, str):
+            try:
+                tool_options = json.loads(tool_options)
+            except Exception:
+                tool_options = {}
+        if monitor_source_ids is None and isinstance(tool_options, dict):
+            monitor_source_ids = tool_options.get('monitorSourceIds') or tool_options.get('monitor_source_ids')
         ext.update({
             'baseUrl': self._get(req_data, 'baseUrl', 'base_url'),
             'concurrentUsers': self._get(req_data, 'concurrentUsers', 'concurrent_users', 'virtualUsers'),
             'durationSeconds': self._get(req_data, 'durationSeconds', 'duration_seconds'),
             'rampUpSeconds': self._get(req_data, 'rampUpSeconds', 'ramp_up_seconds'),
-            'gateSummary': self._get(req_data, 'gateSummary', 'gate_summary')
+            'gateSummary': self._get(req_data, 'gateSummary', 'gate_summary'),
+            'monitorSourceIds': monitor_source_ids or [],
         })
         add_info = {
             'run_no': self._get(req_data, 'runNo', 'run_no', default='PR{}'.format(int(time.time() * 1000))),
@@ -769,25 +783,167 @@ JSON 格式：{output_schema}
     def baseline_deprecated(self, baseline_id):
         return PerformanceService.update_by_id(self.session, PerformanceBaseline, baseline_id, {'status': 0}, False)
 
+    def _normalize_monitor_source_payload(self, data):
+        """规范化监控源写入字段。"""
+        if not isinstance(data, dict):
+            return data
+        source_type = data.get('source_type')
+        if source_type and source_type not in (
+            PerformanceMonitorProbeService.SOURCE_SERVER,
+            PerformanceMonitorProbeService.SOURCE_REDIS,
+        ):
+            return None
+        for key in ('auth_config_json', 'query_config_json'):
+            value = data.get(key)
+            if isinstance(value, str):
+                try:
+                    data[key] = json.loads(value) if value else {}
+                except Exception:
+                    data[key] = {}
+            elif value is None:
+                data[key] = {}
+        if 'project_id' in data and data.get('project_id') not in (None, ''):
+            data['project_id'] = int(data['project_id'])
+        if 'product_id' in data and data.get('product_id') not in (None, ''):
+            data['product_id'] = int(data['product_id'])
+        if 'enabled' in data and data.get('enabled') not in (None, ''):
+            data['enabled'] = int(data['enabled'])
+        return data
+
+    def _mask_monitor_list(self, payload):
+        rows = (payload or {}).get('list') or []
+        masked = []
+        for item in rows:
+            if isinstance(item, dict):
+                auth = item.get('auth_config_json') or item.get('authConfigJson') or {}
+                auth = PerformanceMonitorProbeService.mask_auth(auth if isinstance(auth, dict) else {})
+                item = dict(item)
+                item['auth_config_json'] = auth
+                item['authConfigJson'] = auth
+            masked.append(item)
+        return {'list': masked, 'total': (payload or {}).get('total', len(masked))}
+
     def monitor_source_list(self):
         req_data = self._query_args()
         filters = []
         source_type = self._get(req_data, 'sourceType', 'source_type')
+        project_id = self._get(req_data, 'projectId', 'project_id')
+        product_id = self._get(req_data, 'productId', 'product_id')
+        enabled = self._get(req_data, 'enabled')
+        keyword = self._get(req_data, 'keyword', 'name')
+        if not project_id:
+            return {}, 'projectId 为必传参数'
+        filters.append(PerformanceMonitorSource.project_id == int(project_id))
+        if product_id not in (None, ''):
+            filters.append(PerformanceMonitorSource.product_id == int(product_id))
         if source_type:
             filters.append(PerformanceMonitorSource.source_type == source_type)
-        return self._list(PerformanceMonitorSource, filters)
+        if enabled not in (None, ''):
+            filters.append(PerformanceMonitorSource.enabled == int(enabled))
+        if keyword:
+            filters.append(PerformanceMonitorSource.name.like('%{}%'.format(keyword)))
+        payload = self._list(PerformanceMonitorSource, filters)
+        return self._mask_monitor_list(payload), ''
 
     def monitor_source_create(self):
-        fields = ['name', 'sourceType', 'envCode', 'endpoint', 'authConfigJson', 'queryConfigJson', 'enabled']
-        return self._create(PerformanceMonitorSource, ['name', 'sourceType'], fields, {'enabled': 1, 'is_delete': 0})
+        fields = [
+            'name', 'sourceType', 'projectId', 'productId', 'envCode',
+            'endpoint', 'authConfigJson', 'queryConfigJson', 'enabled'
+        ]
+        req_data = self._json_body()
+        for field in ['name', 'sourceType', 'projectId']:
+            if not self._get(req_data, field, self._snake_key(field)):
+                return 0, '{} 为必传参数'.format(field)
+        add_info = self._collect(req_data, fields)
+        add_info = self._normalize_monitor_source_payload(add_info)
+        if add_info is None:
+            return 0, 'sourceType 仅支持 server_agent 或 redis'
+        add_info.setdefault('enabled', 1)
+        add_info.setdefault('is_delete', 0)
+        return PerformanceService.create(self.session, PerformanceMonitorSource, add_info)
 
     def monitor_source_detail(self, source_id):
-        return self._detail(PerformanceMonitorSource, source_id, 'sourceId')
+        data, err = self._detail(PerformanceMonitorSource, source_id, 'sourceId')
+        if err:
+            return data, err
+        return self._mask_detail(data), ''
+
+    def _mask_detail(self, data):
+        if not isinstance(data, dict):
+            return data
+        auth = data.get('auth_config_json') or data.get('authConfigJson') or {}
+        if isinstance(auth, str):
+            try:
+                auth = json.loads(auth)
+            except Exception:
+                auth = {}
+        auth = PerformanceMonitorProbeService.mask_auth(auth if isinstance(auth, dict) else {})
+        data = dict(data)
+        data['auth_config_json'] = auth
+        data['authConfigJson'] = auth
+        return data
 
     def monitor_source_update(self, source_id):
-        fields = ['name', 'sourceType', 'envCode', 'endpoint', 'authConfigJson', 'queryConfigJson', 'enabled']
-        return self._update(PerformanceMonitorSource, source_id, fields, 'sourceId')
+        fields = [
+            'name', 'sourceType', 'projectId', 'productId', 'envCode',
+            'endpoint', 'authConfigJson', 'queryConfigJson', 'enabled'
+        ]
+        if not source_id:
+            return 0, 'sourceId 为必传参数'
+        req_data = self._json_body()
+        update_info = self._collect(req_data, fields)
+        if not update_info:
+            return int(source_id), ''
+        update_info = self._normalize_monitor_source_payload(update_info)
+        if update_info is None:
+            return 0, 'sourceType 仅支持 server_agent 或 redis'
+        return PerformanceService.update_by_id(
+            self.session, PerformanceMonitorSource, source_id, update_info, True
+        )
 
     def monitor_source_delete(self, source_id):
         return self._delete(PerformanceMonitorSource, source_id, 'sourceId')
+
+    def monitor_agent_info(self):
+        return PerformanceServerMonitorService.collect()
+
+    def monitor_server_info(self):
+        req_data = self._query_args()
+        source_id = self._get(req_data, 'sourceId', 'source_id')
+        project_id = self._get(req_data, 'projectId', 'project_id')
+        return PerformanceMonitorProbeService.probe_server(self.session, source_id, project_id)
+
+    def monitor_cache_info(self):
+        req_data = self._query_args()
+        source_id = self._get(req_data, 'sourceId', 'source_id')
+        project_id = self._get(req_data, 'projectId', 'project_id')
+        return PerformanceMonitorProbeService.probe_cache(self.session, source_id, project_id)
+
+    def monitor_cache_databases(self):
+        req_data = self._query_args()
+        source_id = self._get(req_data, 'sourceId', 'source_id')
+        project_id = self._get(req_data, 'projectId', 'project_id')
+        return PerformanceMonitorProbeService.redis_databases(self.session, source_id, project_id)
+
+    def monitor_cache_keys(self):
+        req_data = self._query_args()
+        source_id = self._get(req_data, 'sourceId', 'source_id')
+        project_id = self._get(req_data, 'projectId', 'project_id')
+        db = self._get(req_data, 'db', default=0)
+        pattern = self._get(req_data, 'pattern', default='*')
+        cursor = self._get(req_data, 'cursor', default=0)
+        count = self._get(req_data, 'count', default=50)
+        return PerformanceMonitorProbeService.redis_scan_keys(
+            self.session, source_id, project_id, db=db, pattern=pattern, cursor=cursor, count=count
+        )
+
+    def monitor_cache_value(self):
+        req_data = self._query_args()
+        source_id = self._get(req_data, 'sourceId', 'source_id')
+        project_id = self._get(req_data, 'projectId', 'project_id')
+        db = self._get(req_data, 'db', default=0)
+        key = self._get(req_data, 'key', default='')
+        return PerformanceMonitorProbeService.redis_get_value(
+            self.session, source_id, project_id, db=db, key=key
+        )
 

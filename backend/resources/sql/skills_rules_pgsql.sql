@@ -49,6 +49,9 @@ COMMENT ON COLUMN test_skill.updated_time IS '更新时间';
 ALTER TABLE test_skill ADD COLUMN IF NOT EXISTS skill_file_path VARCHAR(512);
 COMMENT ON COLUMN test_skill.skill_file_path IS 'Skill 文件路径，指向 config/skills 下生成的 SKILL.md';
 
+ALTER TABLE test_skill ADD COLUMN IF NOT EXISTS package_rel_path VARCHAR(512);
+COMMENT ON COLUMN test_skill.package_rel_path IS 'Skill 包相对路径（文件夹/zip 上传时保留的目录层级）';
+
 CREATE UNIQUE INDEX IF NOT EXISTS uk_test_skill_project_code
 ON test_skill(project_id, code)
 WHERE is_delete = 0;

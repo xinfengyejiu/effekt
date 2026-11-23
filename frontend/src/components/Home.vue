@@ -87,68 +87,120 @@
     </el-container>
     <quality-assistant-panel />
 
-    <el-dialog title="个人中心" :visible.sync="profileVisible" width="580px" :close-on-click-modal="false" @open="loadProfile">
+    <el-dialog title="个人中心" :visible.sync="profileVisible" width="760px" :close-on-click-modal="false" @open="loadProfile">
       <div class="profile-user">
         <div class="profile-name">{{ displayName }}</div>
-        <div class="profile-sub">登录后可选择模型，或配置自己的供应商 / Key / URL</div>
+        <div class="profile-sub">可保存多套供应商配置，切换「当前使用」后对话 / 生图 / 质量助手都会走该套</div>
       </div>
-      <el-form label-width="100px" size="small" v-loading="profileLoading">
-        <el-form-item label="供应商">
-          <el-select v-model="profileForm.provider" placeholder="选择供应商" style="width:100%;" @change="onProviderChange">
-            <el-option
-              v-for="item in providerOptions"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            />
-          </el-select>
-          <div class="profile-hint" style="margin-top:4px;">{{ currentProviderHint }}</div>
-        </el-form-item>
-        <template v-if="isCustomProvider">
-          <el-form-item label="API Base">
-            <el-input v-model="profileForm.apiBase" placeholder="https://api.openai.com/v1" clearable />
-          </el-form-item>
-          <el-form-item label="API Key">
-            <el-input
-              v-model="profileForm.apiKey"
-              type="password"
-              show-password
-              :placeholder="profileForm.hasApiKey ? '已保存，留空或 ****** 表示不修改' : '填写你的 API Key'"
-              clearable
-            />
-          </el-form-item>
-          <el-form-item label="获取模型">
-            <el-button size="mini" type="primary" plain :loading="profileFetching" @click="fetchRemoteModels">拉取模型列表</el-button>
-            <span class="profile-hint" style="margin-left:8px;">调用供应商 /models 接口</span>
-          </el-form-item>
-        </template>
-        <el-form-item label="当前模型">
-          <el-select v-model="profileForm.model" filterable allow-create default-first-option placeholder="选择或输入模型名" style="width:100%;">
-            <el-option
-              v-for="item in modelOptions"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="系统默认">
-          <span class="profile-default">{{ systemDefaultModel || '-' }}</span>
-          <el-tag v-if="profileForm.usingDefault" size="mini" type="info" style="margin-left:8px;">使用中</el-tag>
-        </el-form-item>
-        <el-form-item label="说明">
-          <div class="profile-hint" v-if="isCustomProvider">
-            保存后，智能问数、质量助手等通用对话将使用你配置的供应商、Key 与模型。
+      <div class="profile-layout" v-loading="profileLoading">
+        <div class="profile-provider-list">
+          <div class="profile-list-title">已保存配置</div>
+          <div
+            class="profile-provider-item"
+            :class="{ active: !profileForm.id }"
+            @click="startNewProvider"
+          >
+            <div class="ppi-name">+ 新增供应商</div>
+            <div class="ppi-sub">保存为一套新配置</div>
           </div>
-          <div class="profile-hint" v-else>
-            保存后，智能问数、质量助手等走通用对话的能力将优先使用你选择的模型；密钥仍使用平台统一配置。
+          <div
+            v-for="p in providerConfigs"
+            :key="p.id"
+            class="profile-provider-item"
+            :class="{ active: String(profileForm.id) === String(p.id), using: p.isActive }"
+            @click="selectProviderConfig(p)"
+          >
+            <div class="ppi-name">
+              {{ p.name || '未命名' }}
+              <el-tag v-if="p.isActive" size="mini" type="success">使用中</el-tag>
+            </div>
+            <div class="ppi-sub">{{ providerLabel(p.provider) }} · {{ p.model || '-' }}</div>
           </div>
-        </el-form-item>
-      </el-form>
-      <span slot="footer">
-        <el-button size="small" :loading="profileSaving" @click="resetProfileModel">恢复默认</el-button>
+          <div v-if="!providerConfigs.length" class="profile-hint" style="padding:8px;">暂无自定义配置，可右侧填写后保存</div>
+        </div>
+        <el-form label-width="96px" size="small" class="profile-form">
+          <el-form-item label="配置名称">
+            <el-input v-model="profileForm.name" placeholder="如：公司网关 / DeepSeek / 生图专用" maxlength="64" show-word-limit />
+          </el-form-item>
+          <el-form-item label="供应商">
+            <el-select v-model="profileForm.provider" placeholder="选择供应商" style="width:100%;" @change="onProviderChange">
+              <el-option
+                v-for="item in providerOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-select>
+            <div class="profile-hint" style="margin-top:4px;">{{ currentProviderHint }}</div>
+          </el-form-item>
+          <template v-if="isCustomProvider">
+            <el-form-item label="API Base">
+              <el-input v-model="profileForm.apiBase" placeholder="https://api.openai.com/v1" clearable />
+            </el-form-item>
+            <el-form-item label="API Key">
+              <el-input
+                v-model="profileForm.apiKey"
+                type="password"
+                show-password
+                :placeholder="profileForm.hasApiKey ? '已保存，留空或 ****** 表示不修改' : '填写你的 API Key'"
+                clearable
+              />
+            </el-form-item>
+            <el-form-item label="获取模型">
+              <el-button size="mini" type="primary" plain :loading="profileFetching" @click="fetchRemoteModels">拉取模型列表</el-button>
+              <span class="profile-hint" style="margin-left:8px;">调用供应商 /models 接口</span>
+            </el-form-item>
+          </template>
+          <el-form-item label="对话模型">
+            <el-select v-model="profileForm.model" filterable allow-create default-first-option placeholder="选择或输入模型名" style="width:100%;">
+              <el-option
+                v-for="item in modelOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="生图模型">
+            <el-select v-model="profileForm.imageModel" filterable allow-create default-first-option clearable placeholder="如 dall-e-3 / flux（可手填）" style="width:100%;">
+              <el-option
+                v-for="item in modelOptions"
+                :key="'img-' + item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-select>
+            <div class="profile-hint" style="margin-top:4px;">供 AI 工作台文生图；需支持 OpenAI 兼容 /images/generations</div>
+          </el-form-item>
+          <el-form-item label="系统默认">
+            <span class="profile-default">{{ systemDefaultModel || '-' }}</span>
+            <el-tag v-if="profileForm.isActive" size="mini" type="success" style="margin-left:8px;">当前启用</el-tag>
+          </el-form-item>
+          <el-form-item label="说明">
+            <div class="profile-hint">
+              可保存多套；点「保存并设为当前」后，质量助手 / AI 工作台等将使用该套 Base、Key 与模型。
+            </div>
+          </el-form-item>
+        </el-form>
+      </div>
+      <span slot="footer" class="profile-footer">
+        <el-button size="small" :loading="profileSaving" @click="resetProfileModel">清空全部恢复默认</el-button>
+        <el-button
+          size="small"
+          type="danger"
+          plain
+          :disabled="!profileForm.id"
+          :loading="profileSaving"
+          @click="deleteProfileConfig"
+        >删除此配置</el-button>
+        <el-button
+          size="small"
+          :disabled="!profileForm.id || profileForm.isActive"
+          :loading="profileSaving"
+          @click="activateProfileConfig"
+        >设为当前使用</el-button>
         <el-button size="small" @click="profileVisible = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="profileSaving" @click="saveProfileModel">保存</el-button>
+        <el-button size="small" type="primary" :loading="profileSaving" @click="saveProfileModel">保存并设为当前</el-button>
       </span>
     </el-dialog>
   </div>
@@ -157,7 +209,9 @@
 <script>
 import QualityAssistantPanel from '@/components/QualityAssistant/QualityAssistantPanel.vue'
 import {
+  activateUserAiPreference,
   clearUserAiPreference,
+  deleteUserAiPreference,
   fetchUserAiModels,
   getUserAiModels,
   getUserAiPreference,
@@ -178,14 +232,19 @@ export default {
       modelOptions: [],
       providerOptions: [],
       systemDefaultModel: '',
+      providerConfigs: [],
       profileForm: {
+        id: null,
+        name: '',
         provider: 'platform',
         model: '',
+        imageModel: '',
         apiBase: '',
         apiKey: '',
         hasApiKey: false,
         useCustom: false,
-        usingDefault: true
+        usingDefault: true,
+        isActive: false
       },
       uiTheme: localStorage.getItem('uiTheme') || 'dark'
     }
@@ -215,7 +274,8 @@ export default {
       const filteredMenus = this.filterMenus(this.userMenus)
       const menus = this.renameMenuDisplayNames(filteredMenus)
       const withSkillMenu = this.injectBusinessSkillConfigMenu(menus)
-      const withAiMenu = this.injectAiPlatformMenu(withSkillMenu)
+      const withWorkflowMenu = this.injectWorkflowConfigMenu(withSkillMenu)
+      const withAiMenu = this.injectAiPlatformMenu(withWorkflowMenu)
       const withAiReviewMenu = this.injectAiReviewMenu(withAiMenu)
       const withAiWorkloadEstimateMenu = this.injectAiWorkloadEstimateMenu(withAiReviewMenu)
       const withMockMenu = this.injectMockServiceMenu(withAiWorkloadEstimateMenu)
@@ -224,7 +284,9 @@ export default {
       const withMobileAutomationMenu = this.injectMobileAutomationMenu(withPerformanceMenu)
       const withInspectionMenu = this.injectInspectionMenu(withMobileAutomationMenu)
       const withContractMenu = this.injectContractMenu(withInspectionMenu)
-      const withAiDataProbeMenu = this.injectAiDataProbeMenu(withContractMenu)
+      const withDocShareMenu = this.injectDocShareMenu(withContractMenu)
+      const withAiWorkbenchMenu = this.injectAiWorkbenchMenu(withDocShareMenu)
+      const withAiDataProbeMenu = this.injectAiDataProbeMenu(withAiWorkbenchMenu)
       const regroupedMenus = this.regroupProductProjectMenus(withAiDataProbeMenu)
       const sorted = this.sortMenusByProductOrder(regroupedMenus)
       const hasHome = sorted.some(menu => menu.path === '/effekt' || menu.name === '首页')
@@ -288,6 +350,7 @@ export default {
         '/system/permission': '/system/permission',
         '/test-platform/skill-rules': '/test-platform/skill-rules',
         '/test-platform/ai-platform': '/test-platform/ai-platform',
+        '/test-platform/ai-platform/flow-studio': '/test-platform/ai-platform/flow-studio',
         '/ai-review': '/ai-review',
         '/ai-workload-estimate': '/ai-workload-estimate',
         '/bug': '/bug/list',
@@ -303,6 +366,9 @@ export default {
         '/performance/runs': '/performance/runs',
         '/performance/reports': '/performance/reports',
         '/performance/machines': '/performance/machines',
+        '/performance/monitor-sources': '/performance/monitor-sources',
+        '/performance/server-monitor': '/performance/server-monitor',
+        '/performance/cache-monitor': '/performance/cache-monitor',
         '/mobile-automation': '/mobile-automation/devices',
         '/mobile-automation/devices': '/mobile-automation/devices',
         '/mobile-automation/apps': '/mobile-automation/apps',
@@ -325,7 +391,10 @@ export default {
         '/contract/suites': '/contract/suites',
         '/contract/suite/edit': '/contract/suite/edit',
         '/contract/runs': '/contract/runs',
-        '/contract/run/detail': '/contract/run/detail'
+        '/contract/run/detail': '/contract/run/detail',
+        '/doc-share': '/doc-share/feed',
+        '/doc-share/feed': '/doc-share/feed',
+        '/ai-workbench': '/ai-workbench'
       }
       return pathMap[item.path] || item.path || '/effekt'
     },
@@ -349,14 +418,20 @@ export default {
         '/performance/runs': 'el-icon-tickets',
         '/performance/reports': 'el-icon-data-line',
         '/performance/machines': 'el-icon-cpu',
+        '/performance/monitor-sources': 'el-icon-link',
+        '/performance/server-monitor': 'el-icon-monitor',
+        '/performance/cache-monitor': 'el-icon-coin',
         '/mobile-automation': 'el-icon-mobile-phone',
         '/mobile-automation/devices': 'el-icon-mobile-phone',
         '/mobile-automation/apps': 'el-icon-box',
         '/mobile-automation/run': 'el-icon-video-play',
         '/mobile-automation/executions': 'el-icon-tickets',
         '/test-platform/ai-platform': 'el-icon-cpu',
+        '/test-platform/ai-platform/flow-studio': 'el-icon-share',
         '/ai-review': 'el-icon-s-check',
-        '/ai-workload-estimate': 'el-icon-time'
+        '/ai-workload-estimate': 'el-icon-time',
+        '/ai-workbench': 'el-icon-chat-dot-round',
+        '/doc-share/feed': 'el-icon-document'
       }
       if (path && pathIconMap[path]) {
         return pathIconMap[path]
@@ -381,6 +456,7 @@ export default {
         '项目管理': 'el-icon-s-management',
         '用例管理': 'el-icon-document',
         '业务技能配置': 'el-icon-collection',
+        '工作流配置': 'el-icon-share',
         'AI测试中枢': 'el-icon-cpu',
         'AI测试评审': 'el-icon-s-check',
         'AI工作量预估': 'el-icon-time',
@@ -409,6 +485,9 @@ export default {
         '发起压测': 'el-icon-video-play',
         '执行记录': 'el-icon-tickets',
         '性能报告': 'el-icon-data-line',
+        '监控源管理': 'el-icon-link',
+        '服务器监控': 'el-icon-monitor',
+        '缓存监控': 'el-icon-coin',
         '测试机资源池': 'el-icon-cpu',
         '移动自动化': 'el-icon-mobile-phone',
         '环境与设备': 'el-icon-mobile-phone',
@@ -517,6 +596,87 @@ export default {
         return item
       })
     },
+    /**
+     * 在「基础配置」可见位置插入「工作流配置」（与技能规则并列）。
+     * 注意：递归子树时不得 concat，否则会误挂到「系统管理」等分组下。
+     */
+    injectWorkflowConfigMenu(menus, options) {
+      const topLevel = !(options && options.topLevel === false)
+      const INJECT_PATH = '/test-platform/ai-platform/flow-studio'
+      const INJECT_KEY = '__inject_workflow_config__'
+      const makeItem = () => ({
+        name: '工作流配置',
+        path: INJECT_PATH,
+        icon: 'el-icon-share',
+        menuId: INJECT_KEY,
+        id: INJECT_KEY,
+        visible: 1,
+        status: 1,
+        children: []
+      })
+      const isWorkflowItem = c =>
+        c &&
+        (c.menuId === INJECT_KEY ||
+          c.id === INJECT_KEY ||
+          c.name === '工作流配置' ||
+          c.path === INJECT_PATH)
+      const hasInjected = list => (list || []).some(isWorkflowItem)
+      const existsInTree = list => {
+        for (const item of list || []) {
+          if (isWorkflowItem(item)) return true
+          if (item.children && item.children.length && existsInTree(item.children)) return true
+        }
+        return false
+      }
+      const stripMisplaced = list =>
+        (list || [])
+          .filter(item => !isWorkflowItem(item))
+          .map(item =>
+            item.children && item.children.length
+              ? Object.assign({}, item, { children: stripMisplaced(item.children) })
+              : item
+          )
+      const mergeCycleChildren = children => {
+        if (!children || !children.length) return children || []
+        if (hasInjected(children)) return children
+        const next = children.slice()
+        const idx = next.findIndex(c => {
+          const p = String(c.path || '')
+          const n = String(c.name || '')
+          return (
+            p === '/test-platform/skill-rules' ||
+            n === '业务技能配置' ||
+            n === '配置技能与规则'
+          )
+        })
+        if (idx >= 0) {
+          next.splice(idx + 1, 0, makeItem())
+        } else {
+          next.unshift(makeItem())
+        }
+        return next
+      }
+      const walked = (menus || []).map(item => {
+        if (item.name === '用例周期' && item.children && item.children.length) {
+          return Object.assign({}, item, { children: mergeCycleChildren(item.children.slice()) })
+        }
+        if (item.children && item.children.length) {
+          return Object.assign({}, item, {
+            children: this.injectWorkflowConfigMenu(item.children, { topLevel: false })
+          })
+        }
+        return item
+      })
+      if (existsInTree(walked)) {
+        // 顶级再清一次误挂在系统管理等下的副本，只保留一处
+        if (!topLevel) return walked
+        const cleaned = stripMisplaced(walked)
+        if (existsInTree(cleaned)) return cleaned
+        return (cleaned || []).concat([makeItem()])
+      }
+      if (!topLevel) return walked
+      return (walked || []).concat([makeItem()])
+    },
     injectAiPlatformMenu(menus) {
       const INJECT_PATH = '/test-platform/ai-platform'
       const INJECT_KEY = '__inject_ai_platform__'
@@ -530,13 +690,32 @@ export default {
         status: 1,
         children: []
       })
-      const hasInjected = list =>
-        (list || []).some(c => c.path === INJECT_PATH || c.menuId === INJECT_KEY || c.id === INJECT_KEY)
+      const isAiPlatformItem = c =>
+        c &&
+        (c.path === INJECT_PATH || c.menuId === INJECT_KEY || c.id === INJECT_KEY || c.name === 'AI测试中枢') &&
+        c.name !== '工作流配置'
+      const hasInjected = list => (list || []).some(isAiPlatformItem)
+      const existsInTree = list => {
+        for (const item of list || []) {
+          if (isAiPlatformItem(item)) return true
+          if (item.children && item.children.length && existsInTree(item.children)) return true
+        }
+        return false
+      }
       const mergeCycleChildren = children => {
         if (!children || !children.length) return children || []
         if (hasInjected(children)) return children
         const next = children.slice()
-        const idx = next.findIndex(c => String(c.path || '') === '/test-platform/skill-rules' || c.name === '业务技能配置')
+        const idx = next.findIndex(c => {
+          const p = String(c.path || '')
+          const n = String(c.name || '')
+          return (
+            p === '/test-platform/skill-rules' ||
+            n === '业务技能配置' ||
+            n === '配置技能与规则' ||
+            n === '工作流配置'
+          )
+        })
         if (idx >= 0) {
           next.splice(idx + 1, 0, makeItem())
         } else {
@@ -544,7 +723,7 @@ export default {
         }
         return next
       }
-      return (menus || []).map(item => {
+      const walked = (menus || []).map(item => {
         if (item.name === '用例周期' && item.children && item.children.length) {
           return Object.assign({}, item, { children: mergeCycleChildren(item.children.slice()) })
         }
@@ -553,6 +732,9 @@ export default {
         }
         return item
       })
+      // 无「用例周期」时仍保证入口存在，regroup 后进入「AI质量助手」
+      if (existsInTree(walked)) return walked
+      return (walked || []).concat([makeItem()])
     },
     injectAiReviewMenu(menus) {
       const INJECT_PATH = '/ai-review'
@@ -692,9 +874,17 @@ export default {
         { name: '发起压测', path: '/performance/run-wizard', icon: 'el-icon-video-play', menuId: '__inject_performance_run_wizard__', id: '__inject_performance_run_wizard__', visible: 1, status: 1, children: [] },
         { name: '执行记录', path: '/performance/runs', icon: 'el-icon-tickets', menuId: '__inject_performance_runs__', id: '__inject_performance_runs__', visible: 1, status: 1, children: [] },
         { name: '性能报告', path: '/performance/reports', icon: 'el-icon-data-line', menuId: '__inject_performance_reports__', id: '__inject_performance_reports__', visible: 1, status: 1, children: [] },
-        { name: '测试机资源池', path: '/performance/machines', icon: 'el-icon-cpu', menuId: '__inject_performance_machines__', id: '__inject_performance_machines__', visible: 1, status: 1, children: [] }
+        { name: '测试机资源池', path: '/performance/machines', icon: 'el-icon-cpu', menuId: '__inject_performance_machines__', id: '__inject_performance_machines__', visible: 1, status: 1, children: [] },
+        { name: '监控源管理', path: '/performance/monitor-sources', icon: 'el-icon-link', menuId: '__inject_performance_monitor_sources__', id: '__inject_performance_monitor_sources__', visible: 1, status: 1, children: [] },
+        { name: '服务器监控', path: '/performance/server-monitor', icon: 'el-icon-monitor', menuId: '__inject_performance_server_monitor__', id: '__inject_performance_server_monitor__', visible: 1, status: 1, children: [] },
+        { name: '缓存监控', path: '/performance/cache-monitor', icon: 'el-icon-coin', menuId: '__inject_performance_cache_monitor__', id: '__inject_performance_cache_monitor__', visible: 1, status: 1, children: [] }
       ]
-      const isPerformanceGroup = item => item && (String(item.path || '') === '/performance' || item.name === '性能测试' || item.menuId === '__inject_performance__' || item.id === '__inject_performance__')
+      const isPerformanceGroup = item => item && (
+        String(item.path || '') === '/performance' ||
+        item.name === '性能测试' ||
+        item.menuId === '__inject_performance__' ||
+        item.id === '__inject_performance__'
+      )
       const mergeChildren = children => {
         const next = (children || []).slice()
         makeChildren().forEach(child => {
@@ -705,13 +895,33 @@ export default {
         return next
       }
       let hasGroup = false
-      const result = (menus || []).map(item => {
-        if (!isPerformanceGroup(item)) return item
-        hasGroup = true
-        return Object.assign({}, item, { name: '性能测试', path: '/performance', icon: item.icon || 'el-icon-data-analysis', children: mergeChildren(item.children) })
+      const walk = list => (list || []).map(item => {
+        if (isPerformanceGroup(item)) {
+          hasGroup = true
+          return Object.assign({}, item, {
+            name: '性能测试',
+            path: '/performance',
+            icon: item.icon || 'el-icon-data-analysis',
+            children: mergeChildren(item.children)
+          })
+        }
+        if (item.children && item.children.length) {
+          return Object.assign({}, item, { children: walk(item.children) })
+        }
+        return item
       })
+      const result = walk(menus)
       if (!hasGroup) {
-        result.push({ name: '性能测试', path: '/performance', icon: 'el-icon-data-analysis', menuId: '__inject_performance__', id: '__inject_performance__', visible: 1, status: 1, children: makeChildren() })
+        result.push({
+          name: '性能测试',
+          path: '/performance',
+          icon: 'el-icon-data-analysis',
+          menuId: '__inject_performance__',
+          id: '__inject_performance__',
+          visible: 1,
+          status: 1,
+          children: makeChildren()
+        })
       }
       return result
     },
@@ -851,6 +1061,81 @@ export default {
       if (!existsDeep(next)) next = next.concat([leaf])
       return next
     },
+    injectDocShareMenu(menus) {
+      // 一级菜单入口：直接进分享广场，不再挂二级子菜单
+      const leaf = {
+        name: '文档分享',
+        path: '/doc-share/feed',
+        icon: 'el-icon-document',
+        menuId: '__inject_doc_share__',
+        id: '__inject_doc_share__',
+        code: 'doc_share',
+        visible: 1,
+        status: 1,
+        children: []
+      }
+      const isDocShare = item => item && (
+        String(item.path || '').indexOf('/doc-share') === 0 ||
+        item.name === '文档分享' ||
+        item.menuId === '__inject_doc_share__' ||
+        item.id === '__inject_doc_share__' ||
+        item.code === 'doc_share' ||
+        String(item.code || '').indexOf('doc_share') === 0
+      )
+      let hasLeaf = false
+      const result = []
+      ;(menus || []).forEach(item => {
+        if (!isDocShare(item)) {
+          result.push(item)
+          return
+        }
+        if (hasLeaf) return
+        hasLeaf = true
+        result.push(Object.assign({}, item, leaf, {
+          icon: item.icon || leaf.icon
+        }))
+      })
+      if (!hasLeaf) result.push(leaf)
+      return result
+    },
+    /**
+     * 文档分享下方独立一级菜单：AI 工作台（豆包式对话 / 生图 / 工作总结）
+     */
+    injectAiWorkbenchMenu(menus) {
+      const leaf = {
+        name: 'AI 工作台',
+        path: '/ai-workbench',
+        icon: 'el-icon-chat-dot-round',
+        menuId: '__inject_ai_workbench__',
+        id: '__inject_ai_workbench__',
+        code: 'ai_workbench',
+        visible: 1,
+        status: 1,
+        children: []
+      }
+      const isWorkbench = item => item && (
+        String(item.path || '').indexOf('/ai-workbench') === 0 ||
+        item.name === 'AI 工作台' ||
+        item.menuId === '__inject_ai_workbench__' ||
+        item.id === '__inject_ai_workbench__' ||
+        item.code === 'ai_workbench'
+      )
+      let hasLeaf = false
+      const result = []
+      ;(menus || []).forEach(item => {
+        if (!isWorkbench(item)) {
+          result.push(item)
+          return
+        }
+        if (hasLeaf) return
+        hasLeaf = true
+        result.push(Object.assign({}, item, leaf, {
+          icon: item.icon || leaf.icon
+        }))
+      })
+      if (!hasLeaf) result.push(leaf)
+      return result
+    },
     injectContractMenu(menus) {
       const makeChildren = () => [
         { name: '契约套件', path: '/contract/suites', icon: 'el-icon-document-checked', menuId: '__inject_contract_suites__', id: '__inject_contract_suites__', visible: 1, status: 1, children: [] },
@@ -905,14 +1190,45 @@ export default {
       const addUnique = (list, item) => {
         const key = String(item.path || item.code || item.menuId || item.id || item.name || '')
         if (!key) return
-        if (!list.some(existing => String(existing.path || existing.code || existing.menuId || existing.id || existing.name || '') === key)) {
+        const existingIndex = list.findIndex(existing => String(existing.path || existing.code || existing.menuId || existing.id || existing.name || '') === key)
+        if (existingIndex < 0) {
           list.push(item)
+          return
+        }
+        // 同 path 时保留子菜单更多的那份（避免注入项被旧菜单覆盖）
+        const existing = list[existingIndex]
+        const oldLen = (existing.children || []).length
+        const newLen = (item.children || []).length
+        if (newLen > oldLen) {
+          list.splice(existingIndex, 1, item)
         }
       }
       const addByBucket = item => {
         const bucket = this.menuGroupBucket(item)
         if (bucket === 'container') {
           ;(item.children || []).forEach(child => addByBucket(child))
+          return
+        }
+        // 系统管理整组保留，但把误挂进来的业务菜单（如工作流配置）拆回对应分组
+        const name = String((item && item.name) || '').trim()
+        const directPath = String((item && item.path) || '').trim()
+        if (
+          bucket === 'system' &&
+          (name === '系统管理' || directPath === '/system') &&
+          item.children &&
+          item.children.length
+        ) {
+          const keep = []
+          item.children.forEach(child => {
+            const childBucket = this.menuGroupBucket(child)
+            const childPath = String((child && child.path) || '').trim()
+            if (childBucket === 'system' || childPath.indexOf('/system') === 0) {
+              keep.push(child)
+            } else {
+              addByBucket(child)
+            }
+          })
+          addUnique(buckets.system, Object.assign({}, item, { children: keep }))
           return
         }
         addUnique(buckets[bucket] || buckets.other, item)
@@ -953,7 +1269,9 @@ export default {
         path.indexOf('/test-platform/product') === 0 ||
         path.indexOf('/test-platform/project') === 0 ||
         path.indexOf('/test-platform/skill-rules') === 0 ||
-        /^(产品管理|项目管理|业务技能配置|配置技能与规则|测试 Skills|业务规则)$/.test(name)
+        path === '/test-platform/ai-platform/flow-studio' ||
+        name === '工作流配置' ||
+        /^(产品管理|项目管理|业务技能配置|配置技能与规则|测试 Skills|业务规则|工作流配置)$/.test(name)
       ) {
         return 'config'
       }
@@ -979,6 +1297,13 @@ export default {
         /造数|造数工具|造数工厂|造数结果历史|数据库造数|性能测试|移动自动化|弱网配置|弱网AI任务|AI智能问数|AI对号查数|mock服务|Mock服务|契约守护|契约测试|探索Session|探索会话|聊天问题导入/.test(name)
       ) {
         return 'support'
+      }
+      // 文档分享 / AI 工作台：独立一级菜单，不并入测试支撑工具
+      if (path.indexOf('/doc-share') === 0 || name === '文档分享') {
+        return 'other'
+      }
+      if (path.indexOf('/ai-workbench') === 0 || name === 'AI 工作台') {
+        return 'other'
       }
       if (
         path.indexOf('/inspection') === 0 ||
@@ -1026,11 +1351,13 @@ export default {
           if (path.indexOf('/performance') === 0 || name === '性能测试') return 40
           if (path.indexOf('/mobile-automation') === 0 || name === '移动自动化') return 45
           if (path.indexOf('/mock') === 0 || name === 'mock服务' || name === 'Mock服务') return 50
+          if (path.indexOf('/contract') === 0 || name === '契约守护') return 60
         }
         if (groupKey === 'config') {
           if (path.indexOf('/test-platform/product') === 0 || name === '产品管理') return 10
           if (path.indexOf('/test-platform/project') === 0 || name === '项目管理') return 20
           if (path.indexOf('/test-platform/skill-rules') === 0 || /业务技能|配置技能|测试 Skills|业务规则/.test(name)) return 30
+          if (name === '工作流配置' || path === '/test-platform/ai-platform/flow-studio') return 40
         }
         return 90
       }
@@ -1123,6 +1450,8 @@ export default {
       ) {
         return 50
       }
+      if (p.indexOf('/doc-share') === 0 || n === '文档分享') return 45
+      if (p.indexOf('/ai-workbench') === 0 || n === 'AI 工作台') return 46
       if (p.indexOf('/system') === 0 || n === '系统管理') return 60
       return 70
     },
@@ -1153,6 +1482,73 @@ export default {
         this.$router.push({ name: 'login' })
       }
     },
+    providerLabel(value) {
+      const hit = (this.providerOptions || []).find(x => x.value === value)
+      return (hit && hit.label) || value || '平台默认'
+    },
+    emptyProfileForm() {
+      return {
+        id: null,
+        name: '',
+        provider: 'platform',
+        model: this.systemDefaultModel || '',
+        imageModel: '',
+        apiBase: '',
+        apiKey: '',
+        hasApiKey: false,
+        useCustom: false,
+        usingDefault: true,
+        isActive: false
+      }
+    },
+    applyPreferencePayload(pref) {
+      const data = pref || {}
+      this.providerConfigs = data.providers || []
+      this.systemDefaultModel = data.systemDefaultModel || this.systemDefaultModel || ''
+      if (data.id) {
+        this.profileForm = {
+          id: data.id,
+          name: data.name || '',
+          provider: data.provider || 'platform',
+          model: data.model || this.systemDefaultModel || '',
+          imageModel: data.imageModel || '',
+          apiBase: data.apiBase || '',
+          apiKey: data.apiKey || '',
+          hasApiKey: !!data.hasApiKey,
+          useCustom: !!data.useCustom,
+          usingDefault: !!data.usingDefault,
+          isActive: !!data.isActive
+        }
+      } else {
+        this.profileForm = this.emptyProfileForm()
+      }
+    },
+    selectProviderConfig(item) {
+      if (!item) return
+      this.profileForm = {
+        id: item.id,
+        name: item.name || '',
+        provider: item.provider || 'platform',
+        model: item.model || this.systemDefaultModel || '',
+        imageModel: item.imageModel || '',
+        apiBase: item.apiBase || '',
+        apiKey: item.apiKey || '',
+        hasApiKey: !!item.hasApiKey,
+        useCustom: !!item.useCustom,
+        usingDefault: !!item.usingDefault,
+        isActive: !!item.isActive
+      }
+    },
+    startNewProvider() {
+      this.profileForm = this.emptyProfileForm()
+      this.profileForm.name = `配置${(this.providerConfigs || []).length + 1}`
+      this.profileForm.provider = 'custom'
+      this.profileForm.useCustom = true
+      const hit = (this.providerOptions || []).find(x => x.value === 'custom')
+      if (hit && hit.apiBase) {
+        this.profileForm.apiBase = hit.apiBase
+      }
+    },
     loadProfile() {
       this.profileLoading = true
       Promise.all([getUserAiModels(), getUserAiPreference()])
@@ -1162,15 +1558,7 @@ export default {
           this.modelOptions = models.list || []
           this.providerOptions = models.providers || []
           this.systemDefaultModel = models.defaultModel || pref.systemDefaultModel || ''
-          this.profileForm = {
-            provider: pref.provider || 'platform',
-            model: pref.model || this.systemDefaultModel || '',
-            apiBase: pref.apiBase || '',
-            apiKey: pref.apiKey || '',
-            hasApiKey: !!pref.hasApiKey,
-            useCustom: !!pref.useCustom,
-            usingDefault: !!pref.usingDefault
-          }
+          this.applyPreferencePayload(pref)
         })
         .catch(() => {})
         .finally(() => { this.profileLoading = false })
@@ -1198,6 +1586,7 @@ export default {
       }
       this.profileFetching = true
       const payload = {
+        id: this.profileForm.id || undefined,
         apiBase: this.profileForm.apiBase,
         apiKey: key && key !== '******' ? key : undefined
       }
@@ -1225,6 +1614,10 @@ export default {
         .finally(() => { this.profileFetching = false })
     },
     saveProfileModel() {
+      if (!this.profileForm.name || !String(this.profileForm.name).trim()) {
+        this.$message.warning('请填写配置名称')
+        return
+      }
       if (!this.profileForm.model) {
         this.$message.warning('请选择模型')
         return
@@ -1235,39 +1628,62 @@ export default {
       }
       this.profileSaving = true
       const payload = {
+        id: this.profileForm.id || undefined,
+        name: String(this.profileForm.name).trim(),
         provider: this.profileForm.provider || 'platform',
         model: this.profileForm.model,
+        imageModel: this.profileForm.imageModel || '',
         useCustom: this.isCustomProvider,
         apiBase: this.isCustomProvider ? this.profileForm.apiBase : '',
-        apiKey: this.isCustomProvider ? this.profileForm.apiKey : ''
+        apiKey: this.isCustomProvider ? this.profileForm.apiKey : '',
+        setActive: true
       }
       saveUserAiPreference(payload)
         .then((res) => {
           const pref = (res && res.data) || {}
-          this.$message.success('偏好已保存')
-          this.profileForm.usingDefault = !!pref.usingDefault
-          this.profileForm.hasApiKey = !!pref.hasApiKey
-          this.profileForm.apiKey = pref.apiKey || (pref.hasApiKey ? '******' : '')
-          this.profileVisible = false
+          this.$message.success('已保存并设为当前使用')
+          this.applyPreferencePayload(pref)
         })
         .finally(() => { this.profileSaving = false })
     },
-    resetProfileModel() {
+    activateProfileConfig() {
+      if (!this.profileForm.id) {
+        this.$message.warning('请先保存配置')
+        return
+      }
       this.profileSaving = true
-      clearUserAiPreference()
+      activateUserAiPreference({ id: this.profileForm.id })
         .then((res) => {
-          const pref = (res && res.data) || {}
-          this.profileForm = {
-            provider: pref.provider || 'platform',
-            model: pref.model || this.systemDefaultModel || '',
-            apiBase: pref.apiBase || '',
-            apiKey: pref.apiKey || '',
-            hasApiKey: !!pref.hasApiKey,
-            useCustom: !!pref.useCustom,
-            usingDefault: true
-          }
-          this.$message.success('已恢复系统默认')
+          this.$message.success('已切换当前使用配置')
+          this.applyPreferencePayload((res && res.data) || {})
         })
+        .finally(() => { this.profileSaving = false })
+    },
+    deleteProfileConfig() {
+      if (!this.profileForm.id) return
+      this.$confirm('确定删除此供应商配置？', '提示', { type: 'warning' })
+        .then(() => {
+          this.profileSaving = true
+          return deleteUserAiPreference({ id: this.profileForm.id })
+        })
+        .then((res) => {
+          this.$message.success('已删除')
+          this.applyPreferencePayload((res && res.data) || {})
+        })
+        .catch(() => {})
+        .finally(() => { this.profileSaving = false })
+    },
+    resetProfileModel() {
+      this.$confirm('将清空全部供应商配置并恢复系统默认，是否继续？', '提示', { type: 'warning' })
+        .then(() => {
+          this.profileSaving = true
+          return clearUserAiPreference()
+        })
+        .then((res) => {
+          this.$message.success('已清空并恢复系统默认')
+          this.applyPreferencePayload((res && res.data) || {})
+        })
+        .catch(() => {})
         .finally(() => { this.profileSaving = false })
     }
   }
@@ -1533,6 +1949,58 @@ export default {
 .profile-sub { margin-top: 4px; font-size: 12px; color: #909399; }
 .profile-default { color: #606266; font-size: 13px; }
 .profile-hint { color: #909399; font-size: 12px; line-height: 1.5; }
+.profile-layout {
+  display: flex;
+  gap: 16px;
+  min-height: 420px;
+}
+.profile-provider-list {
+  width: 220px;
+  flex-shrink: 0;
+  border: 1px solid #ebeef5;
+  border-radius: 8px;
+  padding: 8px;
+  background: #fafafa;
+  overflow-y: auto;
+  max-height: 480px;
+}
+.profile-list-title {
+  font-size: 12px;
+  color: #909399;
+  margin: 4px 8px 8px;
+}
+.profile-provider-item {
+  padding: 10px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  margin-bottom: 6px;
+  border: 1px solid transparent;
+  background: #fff;
+}
+.profile-provider-item:hover { border-color: #c6e2ff; }
+.profile-provider-item.active {
+  border-color: #409eff;
+  background: #ecf5ff;
+}
+.profile-provider-item.using .ppi-name { color: #67c23a; }
+.ppi-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #303133;
+}
+.ppi-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #909399;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.profile-form { flex: 1; min-width: 0; }
+.profile-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 
 .login-label {
   color: #67e8f9;

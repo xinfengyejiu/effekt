@@ -1,8 +1,10 @@
 # encoding: UTF-8
-"""用户个人中心：AI 模型偏好（支持自定义供应商 / Key / URL）。"""
+"""用户个人中心：支持多套供应商配置，其中一套 is_active 供全局对话/生图使用。"""
 from __future__ import unicode_literals
 
 from datetime import datetime
+
+from sqlalchemy import text
 
 from config.ai_config import AIConfig
 from logger import logger
@@ -52,6 +54,32 @@ PROVIDER_PRESETS = [
 class UserAiPreferenceService(object):
 
     @staticmethod
+    def ensure_multi_provider_schema(session):
+        stmts = [
+            "ALTER TABLE public.user_ai_preference ADD COLUMN IF NOT EXISTS name VARCHAR(128) NOT NULL DEFAULT '默认配置'",
+            "ALTER TABLE public.user_ai_preference ADD COLUMN IF NOT EXISTS is_active SMALLINT NOT NULL DEFAULT 0",
+            "ALTER TABLE public.user_ai_preference ADD COLUMN IF NOT EXISTS image_model VARCHAR(128) DEFAULT ''",
+            "DROP INDEX IF EXISTS uk_user_ai_preference_user",
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS uk_user_ai_preference_user_name
+            ON public.user_ai_preference(user_id, name)
+            WHERE is_delete = 0
+            """,
+        ]
+        for sql in stmts:
+            try:
+                session.execute(text(sql))
+                if hasattr(session, 'done'):
+                    session.done(close=False)
+                else:
+                    session.commit()
+            except Exception:
+                try:
+                    session.rollback()
+                except Exception:
+                    pass
+
+    @staticmethod
     def list_model_options():
         import os
         raw = (os.getenv('AI_MODEL_OPTIONS') or '').strip()
@@ -75,22 +103,86 @@ class UserAiPreferenceService(object):
         }, ''
 
     @staticmethod
-    def _get_row(session, user_id):
+    def _list_rows(session, user_id):
         return session.query(UserAiPreference).filter(
+            UserAiPreference.user_id == int(user_id),
+            UserAiPreference.is_delete == 0,
+        ).order_by(UserAiPreference.is_active.desc(), UserAiPreference.id.asc()).all()
+
+    @staticmethod
+    def _get_active_row(session, user_id):
+        rows = UserAiPreferenceService._list_rows(session, user_id)
+        for row in rows:
+            if int(getattr(row, 'is_active', 0) or 0) == 1:
+                return row
+        return rows[0] if rows else None
+
+    @staticmethod
+    def _get_row_by_id(session, user_id, pref_id):
+        return session.query(UserAiPreference).filter(
+            UserAiPreference.id == int(pref_id),
             UserAiPreference.user_id == int(user_id),
             UserAiPreference.is_delete == 0,
         ).first()
 
     @staticmethod
+    def _serialize_row(row, default_model=''):
+        if not row:
+            return {}
+        use_custom = int(getattr(row, 'use_custom', 0) or 0) == 1
+        has_key = bool((getattr(row, 'api_key', None) or '').strip())
+        model = (row.model or '').strip() or default_model
+        provider = (row.provider or '').strip() or ('custom' if use_custom else 'platform')
+        return {
+            'id': row.id,
+            'name': (getattr(row, 'name', None) or '默认配置').strip() or '默认配置',
+            'provider': provider,
+            'model': model,
+            'imageModel': (getattr(row, 'image_model', None) or '').strip(),
+            'apiBase': (getattr(row, 'api_base', None) or '').strip(),
+            'apiKey': PASSWORD_MASK if has_key else '',
+            'hasApiKey': has_key,
+            'useCustom': use_custom,
+            'isActive': int(getattr(row, 'is_active', 0) or 0) == 1,
+            'temperature': float(row.temperature) if row.temperature is not None else None,
+            'maxTokens': int(row.max_tokens) if row.max_tokens is not None else None,
+            'usingDefault': (not use_custom) and (not model or model == default_model) and not has_key,
+        }
+
+    @staticmethod
+    def _deactivate_others(session, user_id, keep_id=None):
+        q = session.query(UserAiPreference).filter(
+            UserAiPreference.user_id == int(user_id),
+            UserAiPreference.is_delete == 0,
+            UserAiPreference.is_active == 1,
+        )
+        if keep_id is not None:
+            q = q.filter(UserAiPreference.id != int(keep_id))
+        q.update({'is_active': 0, 'updated_time': datetime.now()}, synchronize_session=False)
+
+    @staticmethod
     def get_preference(session, user_id):
         if user_id in (None, ''):
             return {}, '未登录'
-        row = UserAiPreferenceService._get_row(session, user_id)
+        UserAiPreferenceService.ensure_multi_provider_schema(session)
         default_model = AIConfig.get_model() or ''
-        data = {
+        rows = UserAiPreferenceService._list_rows(session, user_id)
+        # 若有数据但无一 active，自动激活第一条
+        if rows and not any(int(getattr(r, 'is_active', 0) or 0) == 1 for r in rows):
+            rows[0].is_active = 1
+            rows[0].updated_time = datetime.now()
+            if hasattr(session, 'done'):
+                session.done(close=False)
+            else:
+                session.commit()
+
+        active = UserAiPreferenceService._get_active_row(session, user_id)
+        providers = [UserAiPreferenceService._serialize_row(r, default_model) for r in rows]
+        base = {
             'userId': int(user_id),
             'provider': 'platform',
             'model': default_model,
+            'imageModel': '',
             'apiBase': '',
             'apiKey': '',
             'hasApiKey': False,
@@ -100,35 +192,34 @@ class UserAiPreferenceService(object):
             'usingDefault': True,
             'systemDefaultModel': default_model,
             'systemApiBase': AIConfig.get_api_base() or '',
+            'id': None,
+            'name': '',
+            'isActive': False,
+            'providers': providers,
         }
-        if not row:
-            return data, ''
-        use_custom = int(getattr(row, 'use_custom', 0) or 0) == 1
-        has_key = bool((getattr(row, 'api_key', None) or '').strip())
-        model = (row.model or '').strip() or default_model
-        provider = (row.provider or '').strip() or ('custom' if use_custom else 'platform')
-        data.update({
-            'provider': provider,
-            'model': model,
-            'apiBase': (getattr(row, 'api_base', None) or '').strip(),
-            'apiKey': PASSWORD_MASK if has_key else '',
-            'hasApiKey': has_key,
-            'useCustom': use_custom,
-            'temperature': float(row.temperature) if row.temperature is not None else None,
-            'maxTokens': int(row.max_tokens) if row.max_tokens is not None else None,
-            'usingDefault': (not use_custom) and (not model or model == default_model) and not has_key,
-        })
+        if not active:
+            return base, ''
+        data = dict(base)
+        data.update(UserAiPreferenceService._serialize_row(active, default_model))
+        data['providers'] = providers
+        data['systemDefaultModel'] = default_model
+        data['systemApiBase'] = AIConfig.get_api_base() or ''
+        data['userId'] = int(user_id)
         return data, ''
 
     @staticmethod
     def save_preference(session, user_id, req_data):
         if user_id in (None, ''):
             return {}, '未登录'
+        UserAiPreferenceService.ensure_multi_provider_schema(session)
+        req_data = req_data or {}
         model = (req_data.get('model') or '').strip()
         if not model:
-            return {}, '请选择模型'
+            return {}, '请选择对话模型'
         if len(model) > 128:
             return {}, '模型名称过长'
+
+        name = (req_data.get('name') or '').strip()[:128] or '默认配置'
         provider = (req_data.get('provider') or 'platform').strip()[:64]
         api_base = (req_data.get('apiBase') or req_data.get('api_base') or '').strip()[:512]
         api_key = req_data.get('apiKey') if 'apiKey' in req_data else req_data.get('api_key')
@@ -143,7 +234,6 @@ class UserAiPreferenceService(object):
             use_custom = 0
             api_base = ''
         if use_custom and not api_base:
-            # 用预设补全
             for item in PROVIDER_PRESETS:
                 if item['value'] == provider and item.get('apiBase'):
                     api_base = item['apiBase']
@@ -162,9 +252,41 @@ class UserAiPreferenceService(object):
         except (TypeError, ValueError):
             return {}, 'maxTokens 无效'
 
-        row = UserAiPreferenceService._get_row(session, user_id)
+        image_model = (
+            req_data.get('imageModel')
+            if 'imageModel' in req_data
+            else req_data.get('image_model')
+        )
+        if image_model is not None:
+            image_model = str(image_model or '').strip()[:128]
+
+        pref_id = req_data.get('id') or req_data.get('preferenceId')
+        set_active = req_data.get('setActive')
+        if set_active is None:
+            set_active = True
+        else:
+            set_active = set_active in (True, 1, '1', 'true', 'True')
+
+        row = None
+        if pref_id not in (None, ''):
+            row = UserAiPreferenceService._get_row_by_id(session, user_id, pref_id)
+            if not row:
+                return {}, '配置不存在'
+
+        # 同名校验
+        conflict = session.query(UserAiPreference).filter(
+            UserAiPreference.user_id == int(user_id),
+            UserAiPreference.is_delete == 0,
+            UserAiPreference.name == name,
+        )
+        if row:
+            conflict = conflict.filter(UserAiPreference.id != int(row.id))
+        if conflict.first():
+            return {}, '已存在同名配置「{}」，请换一个名称'.format(name)
+
         values = {
             'user_id': int(user_id),
+            'name': name,
             'provider': provider,
             'model': model,
             'api_base': api_base if use_custom else '',
@@ -174,13 +296,25 @@ class UserAiPreferenceService(object):
             'is_delete': 0,
             'updated_time': datetime.now(),
         }
-        # 密码：空或 ****** 表示不改
+        if image_model is not None:
+            values['image_model'] = image_model
+
         if api_key not in (None, '', PASSWORD_MASK):
             values['api_key'] = str(api_key)[:512]
         elif not use_custom:
             values['api_key'] = ''
         elif row is None and use_custom:
             return {}, '自定义供应商请填写 API Key'
+
+        if set_active:
+            UserAiPreferenceService._deactivate_others(session, user_id, keep_id=row.id if row else None)
+            values['is_active'] = 1
+        elif row is None:
+            # 新建且未要求激活：若用户尚无配置则自动激活
+            existing = UserAiPreferenceService._list_rows(session, user_id)
+            values['is_active'] = 1 if not existing else 0
+        else:
+            values['is_active'] = int(getattr(row, 'is_active', 0) or 0)
 
         if row:
             for key, val in values.items():
@@ -191,37 +325,114 @@ class UserAiPreferenceService(object):
         else:
             if 'api_key' not in values:
                 values['api_key'] = ''
+            if 'image_model' not in values:
+                values['image_model'] = ''
             row = UserAiPreference(**values)
             session.add(row)
-        err = session.done(close=False)
+
+        err = session.done(close=False) if hasattr(session, 'done') else None
+        if err is None and not hasattr(session, 'done'):
+            try:
+                session.commit()
+            except Exception as exc:
+                session.rollback()
+                err = str(exc)
         if err:
             logger.warning('save user_ai_preference failed: %s', err)
             return {}, '保存失败：{}'.format(err)
         return UserAiPreferenceService.get_preference(session, user_id)[0], ''
 
     @staticmethod
-    def clear_preference(session, user_id):
+    def activate_preference(session, user_id, pref_id):
         if user_id in (None, ''):
             return {}, '未登录'
-        row = UserAiPreferenceService._get_row(session, user_id)
-        if row:
+        UserAiPreferenceService.ensure_multi_provider_schema(session)
+        row = UserAiPreferenceService._get_row_by_id(session, user_id, pref_id)
+        if not row:
+            return {}, '配置不存在'
+        UserAiPreferenceService._deactivate_others(session, user_id, keep_id=row.id)
+        row.is_active = 1
+        row.updated_time = datetime.now()
+        err = session.done(close=False) if hasattr(session, 'done') else None
+        if err is None and not hasattr(session, 'done'):
+            try:
+                session.commit()
+            except Exception as exc:
+                session.rollback()
+                err = str(exc)
+        if err:
+            return {}, '切换失败：{}'.format(err)
+        return UserAiPreferenceService.get_preference(session, user_id)[0], ''
+
+    @staticmethod
+    def delete_preference(session, user_id, pref_id):
+        if user_id in (None, ''):
+            return {}, '未登录'
+        UserAiPreferenceService.ensure_multi_provider_schema(session)
+        row = UserAiPreferenceService._get_row_by_id(session, user_id, pref_id)
+        if not row:
+            return {}, '配置不存在'
+        was_active = int(getattr(row, 'is_active', 0) or 0) == 1
+        row.is_delete = 1
+        row.is_active = 0
+        row.updated_time = datetime.now()
+        err = session.done(close=False) if hasattr(session, 'done') else None
+        if err is None and not hasattr(session, 'done'):
+            try:
+                session.commit()
+            except Exception as exc:
+                session.rollback()
+                err = str(exc)
+        if err:
+            return {}, '删除失败：{}'.format(err)
+        if was_active:
+            rest = UserAiPreferenceService._list_rows(session, user_id)
+            if rest:
+                rest[0].is_active = 1
+                rest[0].updated_time = datetime.now()
+                if hasattr(session, 'done'):
+                    session.done(close=False)
+                else:
+                    session.commit()
+        return UserAiPreferenceService.get_preference(session, user_id)[0], ''
+
+    @staticmethod
+    def clear_preference(session, user_id):
+        """软删全部自定义配置，回到平台默认（无行）。"""
+        if user_id in (None, ''):
+            return {}, '未登录'
+        UserAiPreferenceService.ensure_multi_provider_schema(session)
+        rows = UserAiPreferenceService._list_rows(session, user_id)
+        for row in rows:
             row.is_delete = 1
+            row.is_active = 0
             row.updated_time = datetime.now()
-            err = session.done(close=False)
-            if err:
-                return {}, '清除失败：{}'.format(err)
+        err = session.done(close=False) if hasattr(session, 'done') else None
+        if err is None and not hasattr(session, 'done'):
+            try:
+                session.commit()
+            except Exception as exc:
+                session.rollback()
+                err = str(exc)
+        if err:
+            return {}, '清除失败：{}'.format(err)
         return UserAiPreferenceService.get_preference(session, user_id)[0], ''
 
     @staticmethod
     def fetch_remote_models(session, user_id, req_data=None):
-        """用用户填写的（或已保存的）Base+Key 调用 OpenAI 兼容 /models。"""
+        """用用户填写的（或指定配置 / 当前启用）Base+Key 调用 OpenAI 兼容 /models。"""
         req_data = req_data or {}
         api_base = (req_data.get('apiBase') or req_data.get('api_base') or '').strip()
         api_key = req_data.get('apiKey') if 'apiKey' in req_data else req_data.get('api_key')
+        pref_id = req_data.get('id') or req_data.get('preferenceId')
         if api_key in (None, '', PASSWORD_MASK):
             api_key = ''
             if user_id not in (None, ''):
-                row = UserAiPreferenceService._get_row(session, user_id)
+                row = None
+                if pref_id not in (None, ''):
+                    row = UserAiPreferenceService._get_row_by_id(session, user_id, pref_id)
+                if not row:
+                    row = UserAiPreferenceService._get_active_row(session, user_id)
                 if row:
                     if not api_base:
                         api_base = (row.api_base or '').strip()
@@ -270,18 +481,29 @@ class UserAiPreferenceService(object):
             return {}, '获取模型失败：{}'.format(exc)
 
     @staticmethod
-    def to_model_setting(session, user_id):
-        """供 AIService 合并：含明文 apiKey（仅服务端内部使用）。"""
+    def to_model_setting(session, user_id, preference_id=None):
+        """供 AIService 合并：读指定配置或当前启用配置，含明文 apiKey。"""
         if user_id in (None, ''):
             return {}
         try:
-            row = UserAiPreferenceService._get_row(session, user_id)
+            UserAiPreferenceService.ensure_multi_provider_schema(session)
+            row = None
+            if preference_id not in (None, ''):
+                row = UserAiPreferenceService._get_row_by_id(session, user_id, preference_id)
+            if not row:
+                row = UserAiPreferenceService._get_active_row(session, user_id)
             if not row:
                 return {}
-            setting = {}
+            setting = {
+                'preferenceId': row.id,
+                'name': (getattr(row, 'name', None) or '').strip(),
+            }
             model = (row.model or '').strip()
             if model:
                 setting['model'] = model
+            image_model = (getattr(row, 'image_model', None) or '').strip()
+            if image_model:
+                setting['imageModel'] = image_model
             provider = (row.provider or '').strip()
             if provider and provider != 'platform':
                 setting['provider'] = provider

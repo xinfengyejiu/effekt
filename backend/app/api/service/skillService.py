@@ -1,6 +1,9 @@
 # encoding: UTF-8
+import os
 import re
 import shutil
+import tempfile
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -569,3 +572,276 @@ Use this skill when PRD, requirement, user story, interface specification, UI in
             SkillService._get(req_data, 'tag')
         )
         return {'list': [item.to_dict() for item in items], 'total': total}
+
+    @staticmethod
+    def ensure_package_column(session):
+        """确保 package_rel_path 列存在（兼容未跑迁移的环境）。"""
+        try:
+            session.execute(
+                "ALTER TABLE test_skill ADD COLUMN IF NOT EXISTS package_rel_path VARCHAR(512)"
+            )
+            session.done(close=False)
+        except Exception:
+            try:
+                session.rollback()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _parse_skill_frontmatter(skill_md_text):
+        name = ''
+        description = ''
+        text = skill_md_text or ''
+        if text.startswith('---'):
+            end = text.find('\n---', 3)
+            if end > 0:
+                block = text[3:end]
+                for line in block.splitlines():
+                    line = line.strip()
+                    if line.lower().startswith('name:'):
+                        name = line.split(':', 1)[1].strip().strip('"\'')
+                    elif line.lower().startswith('description:'):
+                        description = line.split(':', 1)[1].strip().strip('"\'')
+        return name, description
+
+    @staticmethod
+    def _find_skill_package_dirs(root_dir):
+        packages = []
+        root = Path(root_dir)
+        if not root.exists():
+            return packages
+        for dirpath, _dirnames, filenames in os.walk(str(root)):
+            lower_names = {f.lower(): f for f in filenames}
+            skill_file = lower_names.get('skill.md')
+            if not skill_file:
+                continue
+            pkg_dir = Path(dirpath)
+            try:
+                rel = pkg_dir.relative_to(root).as_posix()
+            except ValueError:
+                rel = pkg_dir.name
+            if rel in ('.', ''):
+                rel = pkg_dir.name
+            packages.append({
+                'dir': pkg_dir,
+                'rel_path': rel.replace('\\', '/'),
+                'skill_file': pkg_dir / skill_file
+            })
+        return packages
+
+    @staticmethod
+    def _materialize_upload_tree(zip_path=None, file_items=None):
+        """
+        将 zip 或 (relative_path, bytes) 列表展开到临时目录。
+        file_items: [{'relative_path': 'a/b/SKILL.md', 'content': b'...'}, ...]
+        """
+        temp_root = Path(tempfile.mkdtemp(prefix='skill_upload_'))
+        try:
+            if zip_path:
+                with zipfile.ZipFile(zip_path, 'r') as zf:
+                    zf.extractall(temp_root)
+            for item in file_items or []:
+                rel = str(item.get('relative_path') or '').replace('\\', '/').lstrip('/')
+                if not rel or '..' in rel.split('/'):
+                    continue
+                target = temp_root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                content = item.get('content')
+                if content is None:
+                    continue
+                if isinstance(content, str):
+                    content = content.encode('utf-8')
+                target.write_bytes(content)
+            return temp_root, ''
+        except Exception as exc:
+            shutil.rmtree(temp_root, ignore_errors=True)
+            return None, f'解压/写入上传内容失败：{str(exc)[:160]}'
+
+    @staticmethod
+    def upload_skill_packages(session, project_id=None, module_id=None, zip_path=None, file_items=None, user_id=None, scope='global'):
+        """
+        上传 Skill 包（zip 或文件夹多文件）。
+        默认全局（project_id=0，磁盘 config/skills/_global/）；也可指定项目归档。
+        """
+        SkillService.ensure_package_column(session)
+        scope = (scope or 'global').strip().lower()
+        is_global = scope == 'global' or project_id in (None, '', 0, '0')
+        store_project_id = 0 if is_global else int(project_id)
+        temp_root, err = SkillService._materialize_upload_tree(zip_path=zip_path, file_items=file_items)
+        if err:
+            return None, err
+        created = []
+        try:
+            packages = SkillService._find_skill_package_dirs(temp_root)
+            if not packages:
+                return None, '未找到含 SKILL.md 的文件夹，请按「文件夹/SKILL.md」结构上传'
+            if is_global:
+                base_dir = Path(__file__).resolve().parents[3] / 'config' / 'skills' / '_global'
+            else:
+                context = SkillDao.get_skill_path_context(session, store_project_id, module_id)
+                product_name = SkillService._safe_path_name(context.get('product_name'), '未关联产品')
+                project_name = SkillService._safe_path_name(context.get('project_name'), f'项目{store_project_id}')
+                module_name = SkillService._safe_path_name(context.get('module_name'), '项目通用')
+                base_dir = Path(__file__).resolve().parents[3] / 'config' / 'skills' / product_name / project_name / module_name
+
+            for pkg in packages:
+                skill_text = pkg['skill_file'].read_text(encoding='utf-8', errors='ignore')
+                fm_name, fm_desc = SkillService._parse_skill_frontmatter(skill_text)
+                folder_name = Path(pkg['rel_path']).name or 'uploaded-skill'
+                skill_name = (fm_name or folder_name).strip()[:128] or folder_name
+                package_rel_path = pkg['rel_path'][:500]
+
+                dest_dir = base_dir.joinpath(*Path(package_rel_path).parts)
+                if dest_dir.exists():
+                    suffix = datetime.now().strftime('%Y%m%d%H%M%S%f')[:20]
+                    dest_dir = dest_dir.with_name(f'{dest_dir.name}_{suffix}')
+                    package_rel_path = f'{package_rel_path}_{suffix}'
+                dest_dir.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(str(pkg['dir']), str(dest_dir))
+
+                skill_md_path = None
+                for cand in dest_dir.iterdir():
+                    if cand.is_file() and cand.name.lower() == 'skill.md':
+                        skill_md_path = cand
+                        break
+                if not skill_md_path:
+                    shutil.rmtree(dest_dir, ignore_errors=True)
+                    continue
+
+                tags = ['uploaded', 'global'] if is_global else ['uploaded']
+                add_info = {
+                    'project_id': store_project_id,
+                    'module_id': int(module_id) if (module_id and not is_global) else None,
+                    'name': skill_name,
+                    'code': SkillService._generate_skill_code(session, store_project_id, skill_name),
+                    'description': fm_desc or f'上传自文件夹 {package_rel_path}',
+                    'trigger_condition': AIService.get_default_case_generation_trigger_condition(),
+                    'reasoning_path': None,
+                    'output_spec': AIService.get_default_case_generation_output_spec(),
+                    'skill_file_path': str(skill_md_path),
+                    'package_rel_path': package_rel_path,
+                    'skill_type': 1,
+                    'risk_level': 2,
+                    'tags': tags,
+                    'status': 1,
+                    'owner_id': int(user_id) if user_id else None,
+                    'created_by': user_id,
+                    'usage_count': 0,
+                    'is_delete': 0
+                }
+                obj_id, create_err = SkillDao.create(session, TestSkill, add_info)
+                if create_err:
+                    shutil.rmtree(dest_dir, ignore_errors=True)
+                    return {'created': created}, create_err
+                created.append({
+                    'id': obj_id,
+                    'name': skill_name,
+                    'packageRelPath': package_rel_path,
+                    'skillFilePath': str(skill_md_path),
+                    'scope': 'global' if is_global else 'project'
+                })
+            if not created:
+                return None, '未成功导入任何 Skill 包'
+            return {'created': created, 'count': len(created), 'scope': 'global' if is_global else 'project'}, ''
+        finally:
+            shutil.rmtree(temp_root, ignore_errors=True)
+
+    @staticmethod
+    def skill_tree(session, req_data):
+        """全局 Skill 树（默认）；可选附带当前项目 Skill。"""
+        SkillService.ensure_package_column(session)
+        project_id = SkillService._get(req_data, 'projectId', 'project_id')
+        scope = (SkillService._get(req_data, 'scope', default='global') or 'global').strip().lower()
+        status = SkillService._get(req_data, 'status')
+        filters = [TestSkill.is_delete == 0]
+        if status not in (None, ''):
+            filters.append(TestSkill.status == int(status))
+        else:
+            filters.append(TestSkill.status == 1)
+
+        # 默认只看全局；scope=all 且带 projectId 时合并项目级
+        if scope == 'project' and project_id not in (None, ''):
+            filters.append(TestSkill.project_id == int(project_id))
+        elif scope == 'all' and project_id not in (None, ''):
+            from sqlalchemy import or_
+            filters.append(or_(TestSkill.project_id == 0, TestSkill.project_id == int(project_id)))
+        else:
+            filters.append(TestSkill.project_id == 0)
+
+        items = session.query(TestSkill).filter(*filters).order_by(
+            TestSkill.name.asc()
+        ).all()
+
+        root = {'id': 'folder:root', 'label': '全局 Skills', 'disabled': True, 'children': []}
+        folder_map = {'': root}
+
+        def ensure_folder(rel_parts):
+            key = '/'.join(rel_parts)
+            if key in folder_map:
+                return folder_map[key]
+            parent = ensure_folder(rel_parts[:-1]) if rel_parts[:-1] else root
+            node = {
+                'id': 'folder:' + (key or 'root'),
+                'label': rel_parts[-1] if rel_parts else 'Skills',
+                'disabled': True,
+                'children': []
+            }
+            parent.setdefault('children', []).append(node)
+            folder_map[key] = node
+            return node
+
+        for item in items:
+            rel = (getattr(item, 'package_rel_path', None) or '').replace('\\', '/').strip('/')
+            if rel:
+                parts = [p for p in rel.split('/') if p]
+                parent_parts = parts[:-1]
+                parent = ensure_folder(parent_parts) if parent_parts else root
+                label = item.name or parts[-1]
+            else:
+                parent = root
+                label = item.name
+            if int(getattr(item, 'project_id', 0) or 0) != 0:
+                label = '{} [项目]'.format(label)
+            parent.setdefault('children', []).append({
+                'id': str(item.id),
+                'label': label,
+                'disabled': False,
+                'skillId': item.id,
+                'packageRelPath': getattr(item, 'package_rel_path', None) or '',
+                'scope': 'global' if int(getattr(item, 'project_id', 0) or 0) == 0 else 'project',
+                'isLeaf': True
+            })
+        return {'tree': root.get('children') or [], 'total': len(items), 'scope': scope}, ''
+
+    @staticmethod
+    def load_skill_package_content(skill_item, max_chars=24000):
+        """读取 SKILL.md + 同包其它 .md，拼接为运行时上下文。"""
+        file_path = getattr(skill_item, 'skill_file_path', None)
+        if not file_path:
+            return '', f'Skill「{getattr(skill_item, "name", "")}」未配置文件路径'
+        path = Path(file_path)
+        if not path.is_absolute():
+            path = Path(os.getcwd()) / path
+        if not path.exists():
+            return '', f'Skill「{getattr(skill_item, "name", "")}」文件不存在'
+        parts = []
+        try:
+            main = path.read_text(encoding='utf-8', errors='ignore')
+            parts.append(main)
+        except Exception as exc:
+            return '', f'Skill「{getattr(skill_item, "name", "")}」文件读取失败：{str(exc)}'
+        pkg_dir = path.parent
+        extras = []
+        for md in sorted(pkg_dir.glob('*.md')):
+            if md.resolve() == path.resolve():
+                continue
+            if md.name.lower() == 'skill.md':
+                continue
+            try:
+                extras.append('## {}\n{}'.format(md.name, md.read_text(encoding='utf-8', errors='ignore')))
+            except Exception:
+                continue
+        content = main if not extras else (main + '\n\n' + '\n\n'.join(extras))
+        if len(content) > max_chars:
+            content = content[:max_chars] + '\n\n...[truncated]'
+        return content, ''

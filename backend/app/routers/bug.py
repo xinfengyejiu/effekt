@@ -236,30 +236,47 @@ async def bug_import_template(
 async def bug_import(
     request: Request,
     file: UploadFile,
-    project_id: str = Form(...),
+    projectId: str = Form(None),
+    project_id: str = Form(None),
+    productId: str = Form(None),
     product_id: str = Form(None),
     user: dict = Depends(require_permission("bug:create")),
     db: Session = Depends(get_db),
 ):
-    """导入缺陷"""
+    """导入缺陷（兼容 projectId/productId 与 snake_case）"""
     import os
 
-    if not file.filename or not file.filename.lower().endswith('.xlsx'):
-        return api_failure(40009, msg='仅支持 xlsx 文件')
+    resolved_project_id = projectId or project_id
+    resolved_product_id = productId or product_id
+    if not resolved_project_id:
+        return api_failure(40009, msg='projectId 为必传参数')
 
+    lower_name = (file.filename or '').lower()
+    if not lower_name.endswith(('.xlsx', '.csv')):
+        return api_failure(40009, msg='仅支持 xlsx / csv 文件（含禅道导出 csv）')
+
+    ext = '.csv' if lower_name.endswith('.csv') else '.xlsx'
     root_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     attachment_dir = os.path.join(root_dir, 'attachment')
     os.makedirs(attachment_dir, exist_ok=True)
-    temp_path = os.path.join(attachment_dir, f'temp_bug_import_{datetime.now().strftime("%Y%m%d%H%M%S%f")}.xlsx')
+    temp_path = os.path.join(
+        attachment_dir, f'temp_bug_import_{datetime.now().strftime("%Y%m%d%H%M%S%f")}{ext}'
+    )
 
     try:
         contents = await file.read()
         with open(temp_path, 'wb') as f:
             f.write(contents)
 
+        current_user_id = (user or {}).get('user_id') or (user or {}).get('id') or (user or {}).get('userId')
         controller = BugController({})
         try:
-            success_count, err_msg = controller.bug_import(temp_path, project_id, product_id)
+            success_count, err_msg = controller.bug_import(
+                temp_path,
+                resolved_project_id,
+                resolved_product_id,
+                current_user_id=current_user_id,
+            )
             if success_count == 0 and err_msg and not err_msg.startswith('导入完成'):
                 return api_failure(40009, msg=err_msg)
             return api_success(data={'successCount': success_count, 'message': err_msg})

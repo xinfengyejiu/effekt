@@ -1,6 +1,6 @@
 # encoding: UTF-8
 from sqlalchemy.exc import OperationalError
-from flask import Blueprint, request, send_file
+from flask import Blueprint, request, send_file, g
 import traceback
 from datetime import datetime
 
@@ -19,6 +19,7 @@ from .controller.userController import UserController
 from .controller.bugController import BugController, BugUploadController
 from .controller.projectHookController import ProjectHookController
 from .controller.projectCodePrdController import ProjectCodePrdController
+from .controller.projectUnitTestController import ProjectUnitTestController
 from .controller.automationController import AutomationController
 from .controller.skillController import SkillController
 from .controller.documentSourceController import DocumentSourceController
@@ -459,6 +460,159 @@ def project_code_prd_export_docx():
                 as_attachment=True,
                 attachment_filename=filename
             )
+    finally:
+        controller.close_session()
+
+
+@api.route('/project/unit-test/detect', methods=['POST'])
+@login_required
+@permission_required('project:update')
+def project_unit_test_detect():
+    controller = ProjectUnitTestController(request.get_json() or {})
+    try:
+        ret, err_msg = controller.detect()
+        if err_msg:
+            return ApiResponse.build_failure(40016, msg=err_msg)
+        return ApiResponse.build_success(20000, data=ret)
+    finally:
+        controller.close_session()
+
+
+@api.route('/project/unit-test/commits', methods=['GET'])
+@login_required
+@permission_required('project:detail')
+def project_unit_test_commits():
+    controller = ProjectUnitTestController(request.args)
+    try:
+        ret, err_msg = controller.commits()
+        if err_msg:
+            return ApiResponse.build_failure(40016, msg=err_msg)
+        return ApiResponse.build_success(20000, data=ret)
+    finally:
+        controller.close_session()
+
+
+@api.route('/project/unit-test/generate', methods=['POST'])
+@login_required
+@permission_required('project:update')
+def project_unit_test_generate():
+    controller = ProjectUnitTestController(request.get_json() or {})
+    try:
+        record_id, err_msg = controller.generate()
+        if err_msg:
+            return ApiResponse.build_failure(40012, msg=err_msg, data={'id': record_id})
+        return ApiResponse.build_success(20000, data={'id': record_id, 'message': '单元测试生成任务已启动'})
+    finally:
+        controller.close_session()
+
+
+@api.route('/project/unit-test/run', methods=['POST'])
+@login_required
+@permission_required('project:update')
+def project_unit_test_run():
+    controller = ProjectUnitTestController(request.get_json() or {})
+    try:
+        ret, err_msg = controller.run_tests()
+        if err_msg:
+            return ApiResponse.build_failure(40012, msg=err_msg)
+        return ApiResponse.build_success(20000, data=ret)
+    finally:
+        controller.close_session()
+
+
+@api.route('/project/unit-test/list', methods=['GET'])
+@login_required
+@permission_required('project:detail')
+def project_unit_test_list():
+    controller = ProjectUnitTestController(request.args)
+    try:
+        ret, err_msg = controller.record_list()
+        if err_msg:
+            return ApiResponse.build_failure(40016, msg=err_msg)
+        return ApiResponse.build_success(20000, data=ret)
+    finally:
+        controller.close_session()
+
+
+@api.route('/project/unit-test/detail', methods=['GET'])
+@login_required
+@permission_required('project:detail')
+def project_unit_test_detail():
+    controller = ProjectUnitTestController(request.args)
+    try:
+        ret, err_msg = controller.record_detail()
+        if err_msg:
+            return ApiResponse.build_failure(40016, msg=err_msg)
+        return ApiResponse.build_success(20000, data=ret)
+    finally:
+        controller.close_session()
+
+
+@api.route('/project/unit-test/progress', methods=['GET'])
+@login_required
+@permission_required('project:detail')
+def project_unit_test_progress():
+    controller = ProjectUnitTestController(request.args)
+    try:
+        ret, err_msg = controller.progress()
+        if err_msg:
+            return ApiResponse.build_failure(40016, msg=err_msg)
+        return ApiResponse.build_success(20000, data=ret)
+    finally:
+        controller.close_session()
+
+
+@api.route('/project/unit-test/file', methods=['GET'])
+@login_required
+@permission_required('project:detail')
+def project_unit_test_file():
+    controller = ProjectUnitTestController(request.args)
+    try:
+        ret, err_msg = controller.read_file()
+        if err_msg:
+            return ApiResponse.build_failure(40016, msg=err_msg)
+        return ApiResponse.build_success(20000, data=ret)
+    finally:
+        controller.close_session()
+
+
+@api.route('/project/unit-test/export-zip', methods=['GET'])
+@login_required
+@permission_required('project:detail')
+def project_unit_test_export_zip():
+    controller = ProjectUnitTestController(request.args)
+    try:
+        file_obj, filename, err_msg = controller.export_zip()
+        if err_msg:
+            return ApiResponse.build_failure(40016, msg=err_msg)
+        try:
+            return send_file(
+                file_obj,
+                mimetype='application/zip',
+                as_attachment=True,
+                download_name=filename
+            )
+        except TypeError:
+            return send_file(
+                file_obj,
+                mimetype='application/zip',
+                as_attachment=True,
+                attachment_filename=filename
+            )
+    finally:
+        controller.close_session()
+
+
+@api.route('/project/unit-test/cancel', methods=['POST'])
+@login_required
+@permission_required('project:update')
+def project_unit_test_cancel():
+    controller = ProjectUnitTestController(request.get_json() or {})
+    try:
+        record_id, err_msg = controller.cancel()
+        if err_msg:
+            return ApiResponse.build_failure(40012, msg=err_msg)
+        return ApiResponse.build_success(20000, data={'id': record_id, 'message': '已取消'})
     finally:
         controller.close_session()
 
@@ -1184,6 +1338,71 @@ def skill_rule_list():
         return ApiResponse.build_success(20000, data=ret)
     finally:
         controller.close_session()
+
+
+@api.route('/skill/tree', methods=['GET'])
+@login_required
+@permission_required('skill:list')
+def skill_tree():
+    controller = SkillController(request.args)
+    try:
+        ret, err_msg = controller.skill_tree()
+        if err_msg:
+            return ApiResponse.build_failure(40011, msg=err_msg)
+        return ApiResponse.build_success(20000, data=ret)
+    finally:
+        controller.close_session()
+
+
+@api.route('/skill/upload-package', methods=['POST'])
+@login_required
+@permission_required('skill:create')
+def skill_upload_package():
+    import json as _json
+    import os as _os
+    import tempfile as _tempfile
+    zip_path = None
+    file_items = []
+    try:
+        project_id = request.form.get('projectId') or request.form.get('project_id')
+        module_id = request.form.get('moduleId') or request.form.get('module_id')
+        relative_paths_raw = request.form.get('relativePaths') or '[]'
+        try:
+            paths = _json.loads(relative_paths_raw) if relative_paths_raw else []
+            if not isinstance(paths, list):
+                paths = []
+        except Exception:
+            paths = []
+        zip_file = request.files.get('zip')
+        if zip_file and zip_file.filename:
+            fd, zip_path = _tempfile.mkstemp(prefix='skill_zip_', suffix='.zip')
+            _os.close(fd)
+            zip_file.save(zip_path)
+        upload_files = request.files.getlist('files') or []
+        for idx, uf in enumerate(upload_files):
+            if not uf or not uf.filename:
+                continue
+            rel = paths[idx] if idx < len(paths) else uf.filename
+            file_items.append({'relative_path': rel, 'content': uf.read()})
+        if not zip_path and not file_items:
+            return ApiResponse.build_failure(40009, msg='请上传 zip 或文件夹文件')
+        controller = SkillController({'projectId': project_id, 'moduleId': module_id})
+        try:
+            ret, err_msg = controller.skill_upload_package(zip_path=zip_path, file_items=file_items)
+            if err_msg:
+                return ApiResponse.build_failure(40009, msg=err_msg)
+            return ApiResponse.build_success(20000, data=ret)
+        finally:
+            controller.close_session()
+    except Exception as e:
+        return ApiResponse.build_failure(40009, msg=f'上传失败：{str(e)[:160]}')
+    finally:
+        if zip_path and _os.path.exists(zip_path):
+            try:
+                _os.remove(zip_path)
+            except Exception:
+                pass
+
 
 
 @api.route('/business-rule/create', methods=['POST'])
@@ -2013,22 +2232,28 @@ def bug_import():
         if not file or not file.filename:
             return ApiResponse.build_failure(40009, msg='文件名不能为空')
         lower_name = file.filename.lower()
-        if not lower_name.endswith('.xlsx'):
-            return ApiResponse.build_failure(40009, msg='仅支持 xlsx 文件')
+        if not lower_name.endswith(('.xlsx', '.csv')):
+            return ApiResponse.build_failure(40009, msg='仅支持 xlsx / csv 文件（含禅道导出 csv）')
         project_id = request.form.get('projectId') or request.form.get('project_id')
         product_id = request.form.get('productId') or request.form.get('product_id')
         if not project_id:
             return ApiResponse.build_failure(40009, msg='projectId 为必传参数')
 
+        ext = '.csv' if lower_name.endswith('.csv') else '.xlsx'
         root_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         attachment_dir = os.path.join(root_dir, 'attachment')
         os.makedirs(attachment_dir, exist_ok=True)
-        temp_path = os.path.join(attachment_dir, f'temp_bug_import_{datetime.now().strftime("%Y%m%d%H%M%S%f")}.xlsx')
+        temp_path = os.path.join(attachment_dir, f'temp_bug_import_{datetime.now().strftime("%Y%m%d%H%M%S%f")}{ext}')
         file.save(temp_path)
 
         controller = BugController({})
         try:
-            success_count, err_msg = controller.bug_import(temp_path, project_id, product_id)
+            success_count, err_msg = controller.bug_import(
+                temp_path,
+                project_id,
+                product_id,
+                current_user_id=getattr(g, 'current_user_id', None),
+            )
             if success_count == 0 and err_msg and not err_msg.startswith('导入完成'):
                 return ApiResponse.build_failure(40009, msg=err_msg)
             return ApiResponse.build_success(20000, data={'successCount': success_count, 'message': err_msg})
@@ -2688,6 +2913,54 @@ def performance_monitor_source_update(source_id):
 def performance_monitor_source_delete(source_id):
     controller = PerformanceController(request.get_json() or {})
     return _performance_response(controller, lambda: controller.monitor_source_delete(source_id))
+
+
+@api.route('/performance/monitor-agent/info', methods=['GET'])
+@login_required
+@permission_required('performance:monitor:list')
+def performance_monitor_agent_info():
+    controller = PerformanceController(request.args)
+    return _performance_response(controller, controller.monitor_agent_info)
+
+
+@api.route('/performance/monitor/server/info', methods=['GET'])
+@login_required
+@permission_required('performance:monitor:list')
+def performance_monitor_server_info():
+    controller = PerformanceController(request.args)
+    return _performance_response(controller, controller.monitor_server_info)
+
+
+@api.route('/performance/monitor/cache/info', methods=['GET'])
+@login_required
+@permission_required('performance:monitor:list')
+def performance_monitor_cache_info():
+    controller = PerformanceController(request.args)
+    return _performance_response(controller, controller.monitor_cache_info)
+
+
+@api.route('/performance/monitor/cache/redis/databases', methods=['GET'])
+@login_required
+@permission_required('performance:monitor:list')
+def performance_monitor_cache_databases():
+    controller = PerformanceController(request.args)
+    return _performance_response(controller, controller.monitor_cache_databases)
+
+
+@api.route('/performance/monitor/cache/redis/keys', methods=['GET'])
+@login_required
+@permission_required('performance:monitor:list')
+def performance_monitor_cache_keys():
+    controller = PerformanceController(request.args)
+    return _performance_response(controller, controller.monitor_cache_keys)
+
+
+@api.route('/performance/monitor/cache/redis/value', methods=['GET'])
+@login_required
+@permission_required('performance:monitor:list')
+def performance_monitor_cache_value():
+    controller = PerformanceController(request.args)
+    return _performance_response(controller, controller.monitor_cache_value)
 
 
 # =========================

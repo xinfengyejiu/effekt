@@ -1,5 +1,10 @@
 ﻿# encoding: UTF-8
-from fastapi import APIRouter, Request, Depends
+import json
+import os
+import tempfile
+from typing import Optional
+
+from fastapi import APIRouter, Request, Depends, Form
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.security import require_permission
@@ -112,6 +117,89 @@ async def skill_rule_list(
         return api_success(data=ret)
     finally:
         controller.close_session()
+
+
+@router.get("/skill/tree")
+async def skill_tree(
+    request: Request,
+    user: dict = Depends(require_permission("skill:list")),
+    db: Session = Depends(get_db),
+):
+    """Skill 文件夹树（供 Flow Studio / 技能配置）"""
+    controller = SkillController(dict(request.query_params))
+    try:
+        ret, err_msg = controller.skill_tree()
+        if err_msg:
+            return api_failure(40009, msg=err_msg)
+        return api_success(data=ret)
+    finally:
+        controller.close_session()
+
+
+@router.post("/skill/upload-package")
+async def skill_upload_package(
+    request: Request,
+    projectId: Optional[str] = Form(None),
+    moduleId: Optional[str] = Form(None),
+    scope: Optional[str] = Form('global'),
+    relativePaths: Optional[str] = Form(None),
+    user: dict = Depends(require_permission("skill:create")),
+    db: Session = Depends(get_db),  # noqa: ARG001
+):
+    """上传全局 Skill 包（默认 scope=global）；也可传 projectId 归档到项目。"""
+    zip_path = None
+    file_items = []
+    try:
+        form = await request.form()
+        zip_upload = form.get('zip')
+        if zip_upload is not None and getattr(zip_upload, 'filename', None):
+            suffix = os.path.splitext(zip_upload.filename or '')[1] or '.zip'
+            fd, zip_path = tempfile.mkstemp(prefix='skill_zip_', suffix=suffix)
+            os.close(fd)
+            content = await zip_upload.read()
+            with open(zip_path, 'wb') as f:
+                f.write(content)
+        paths = []
+        relative_raw = relativePaths or form.get('relativePaths')
+        if relative_raw:
+            try:
+                parsed = json.loads(str(relative_raw))
+                if isinstance(parsed, list):
+                    paths = [str(p) for p in parsed]
+            except Exception:
+                paths = []
+        upload_files = form.getlist('files') if hasattr(form, 'getlist') else []
+        for idx, uf in enumerate(upload_files):
+            if uf is None or not getattr(uf, 'filename', None):
+                continue
+            raw = await uf.read()
+            rel = paths[idx] if idx < len(paths) else (uf.filename or f'file_{idx}')
+            file_items.append({'relative_path': rel, 'content': raw})
+        if not zip_path and not file_items:
+            return api_failure(40009, msg='请上传 zip 或文件夹文件')
+        controller = SkillController({
+            'projectId': projectId or form.get('projectId'),
+            'moduleId': moduleId or form.get('moduleId'),
+            'scope': scope or form.get('scope') or 'global'
+        })
+        try:
+            uid = (user or {}).get('id') or (user or {}).get('userId') or (user or {}).get('user_id')
+            ret, err_msg = controller.skill_upload_package(
+                zip_path=zip_path, file_items=file_items, user_id=uid
+            )
+            if err_msg:
+                return api_failure(40009, msg=err_msg)
+            return api_success(data=ret)
+        finally:
+            controller.close_session()
+    except Exception as e:
+        return api_failure(40009, msg=f'上传失败：{str(e)[:160]}')
+    finally:
+        if zip_path and os.path.exists(zip_path):
+            try:
+                os.remove(zip_path)
+            except Exception:
+                pass
 
 
 # ==================== Business Rule routes ====================

@@ -115,8 +115,12 @@ app.add_middleware(LegacyFlaskContextMiddleware, flask_app=legacy_flask_app)
 _ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UPLOAD_FOLDER = os.path.join(_ROOT_DIR, 'attachment', 'bug_picture')
 EXPLORE_UPLOAD_FOLDER = os.path.join(_ROOT_DIR, 'attachment', 'explore_session')
+DOC_SHARE_UPLOAD_FOLDER = os.path.join(_ROOT_DIR, 'attachment', 'doc_share')
+AI_WORKBENCH_UPLOAD_FOLDER = os.path.join(_ROOT_DIR, 'attachment', 'ai_workbench')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 os.makedirs(EXPLORE_UPLOAD_FOLDER, exist_ok=True)
+os.makedirs(DOC_SHARE_UPLOAD_FOLDER, exist_ok=True)
+os.makedirs(AI_WORKBENCH_UPLOAD_FOLDER, exist_ok=True)
 
 if os.path.exists(UPLOAD_FOLDER):
     app.mount("/uploads", StaticFiles(directory=UPLOAD_FOLDER), name="uploads")
@@ -125,6 +129,18 @@ if os.path.exists(EXPLORE_UPLOAD_FOLDER):
         "/attachment/explore_session",
         StaticFiles(directory=EXPLORE_UPLOAD_FOLDER),
         name="explore_session_uploads",
+    )
+if os.path.exists(DOC_SHARE_UPLOAD_FOLDER):
+    app.mount(
+        "/attachment/doc_share",
+        StaticFiles(directory=DOC_SHARE_UPLOAD_FOLDER),
+        name="doc_share_uploads",
+    )
+if os.path.exists(AI_WORKBENCH_UPLOAD_FOLDER):
+    app.mount(
+        "/attachment/ai_workbench",
+        StaticFiles(directory=AI_WORKBENCH_UPLOAD_FOLDER),
+        name="ai_workbench_uploads",
     )
 
 
@@ -178,7 +194,8 @@ from app.routers import (
     ai_agent, ai_tool, ai_mcp, ai_flow, ai_task, ai_report,
     ai_review, ai_workload_estimate, inspection, contract, quality_assistant,
     impact_radar, explore_session, chat_issue, weak_network, weak_network_ai,
-    ai_data_probe, ai_case_quality, failure_attribution,
+    ai_data_probe, ai_case_quality, failure_attribution, case_ui_record, case_api_auto,
+    doc_share, ai_workbench,
 )
 
 _API_PREFIX = "/it/api"
@@ -222,6 +239,10 @@ app.include_router(weak_network_ai.router, prefix=_API_PREFIX)
 app.include_router(ai_data_probe.router, prefix=_API_PREFIX)
 app.include_router(ai_case_quality.router, prefix=_API_PREFIX)
 app.include_router(failure_attribution.router, prefix=_API_PREFIX)
+app.include_router(case_ui_record.router, prefix=_API_PREFIX)
+app.include_router(case_api_auto.router, prefix=_API_PREFIX)
+app.include_router(doc_share.router, prefix=_API_PREFIX)
+app.include_router(ai_workbench.router, prefix=_API_PREFIX)
 
 
 if __name__ == "__main__":

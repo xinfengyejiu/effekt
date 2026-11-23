@@ -28,6 +28,23 @@
           <el-form-item label="持续时间"><el-input-number v-model="form.durationSeconds" :min="1" :max="86400" /> 秒</el-form-item>
           <el-form-item label="Ramp Up"><el-input-number v-model="form.rampUpSeconds" :min="0" :max="86400" /> 秒</el-form-item>
           <el-form-item label="测试机"><el-select v-model="form.machineId" clearable placeholder="选择测试机" style="width:360px;"><el-option v-for="item in machines" :key="item.id" :label="machineLabel(item)" :value="item.id" /></el-select></el-form-item>
+          <el-form-item label="关联监控源">
+            <el-select
+              v-model="form.monitorSourceIds"
+              multiple
+              clearable
+              filterable
+              collapse-tags
+              placeholder="可选：按场景项目加载的服务器/缓存源"
+              style="width:520px;">
+              <el-option
+                v-for="item in monitorSources"
+                :key="item.id"
+                :label="monitorSourceLabel(item)"
+                :value="item.id"
+              />
+            </el-select>
+          </el-form-item>
           <el-form-item label="Jenkins Job"><el-input v-model.trim="form.jenkinsJobName" placeholder="performance-runner" style="width:360px;" /></el-form-item>
           <el-form-item label="基础门禁"><el-input v-model.trim="form.gateSummary" placeholder="如 p95 < 1000ms，错误率 < 1%" style="width:520px;" /></el-form-item>
         </template>
@@ -40,6 +57,7 @@
             <div class="confirm-item"><span>持续时间</span><strong>{{ form.durationSeconds }} 秒</strong></div>
             <div class="confirm-item"><span>测试机</span><strong>{{ selectedMachineName }}</strong></div>
             <div class="confirm-item"><span>Jenkins Job</span><strong>{{ form.jenkinsJobName || '-' }}</strong></div>
+            <div class="confirm-item confirm-item--wide"><span>关联监控源</span><strong>{{ selectedMonitorSourceNames }}</strong></div>
             <div class="confirm-item confirm-item--wide"><span>基础门禁</span><strong>{{ form.gateSummary || '-' }}</strong></div>
           </div>
         </template>
@@ -56,7 +74,14 @@
 
 <script>
 import PageSection from '@/components/TestPlatform/common/PageSection'
-import { createPerformanceExecutionConfig, createPerformanceRun, getAvailablePerformanceMachineList, getPerformanceScenarioList, getPerformanceScriptList } from '@/api/performanceApi'
+import {
+  createPerformanceExecutionConfig,
+  createPerformanceRun,
+  getAvailablePerformanceMachineList,
+  getPerformanceMonitorSourceList,
+  getPerformanceScenarioList,
+  getPerformanceScriptList
+} from '@/api/performanceApi'
 
 export default {
   name: 'PerformanceRunWizard',
@@ -68,6 +93,7 @@ export default {
       scenarios: [],
       scripts: [],
       machines: [],
+      monitorSources: [],
       form: {
         scenarioId: this.$route.query.scenarioId ? Number(this.$route.query.scenarioId) : '',
         scriptId: '',
@@ -77,6 +103,7 @@ export default {
         durationSeconds: 300,
         rampUpSeconds: 30,
         machineId: '',
+        monitorSourceIds: [],
         jenkinsJobName: 'performance-runner',
         gateSummary: ''
       },
@@ -85,24 +112,77 @@ export default {
   },
   computed: {
     selectedScenarioName() { const x = this.scenarios.find(i => i.id === this.form.scenarioId); return (x && x.name) || this.$route.query.scenarioName || '-' },
-    selectedMachineName() { const x = this.machines.find(i => i.id === this.form.machineId); return x ? this.machineLabel(x) : '-' }
+    selectedMachineName() { const x = this.machines.find(i => i.id === this.form.machineId); return x ? this.machineLabel(x) : '-' },
+    selectedMonitorSourceNames() {
+      if (!this.form.monitorSourceIds || !this.form.monitorSourceIds.length) return '-'
+      return this.form.monitorSourceIds.map(id => {
+        const row = this.monitorSources.find(i => i.id === id)
+        return row ? this.monitorSourceLabel(row) : id
+      }).join('；')
+    }
   },
-  created() { this.fetchScenarios(); this.fetchMachines(); if (this.form.scenarioId) this.fetchScripts() },
+  created() {
+    this.fetchScenarios()
+    this.fetchMachines()
+    if (this.form.scenarioId) {
+      this.fetchScripts()
+      this.fetchMonitorSources()
+    }
+  },
   methods: {
     listOf(res) { const d = res && res.data ? res.data : res || {}; return d.items || d.list || d.data || [] },
     fetchScenarios() { getPerformanceScenarioList({ pageNo: 1, pageSize: 200, status: 1 }).then(res => { this.scenarios = this.listOf(res) }) },
     fetchMachines() { getAvailablePerformanceMachineList({ toolType: this.form.toolType }).then(res => { this.machines = this.listOf(res) }) },
     fetchScripts() { getPerformanceScriptList({ scenarioId: this.form.scenarioId, pageNo: 1, pageSize: 100 }).then(res => { this.scripts = this.listOf(res) }) },
-    onScenarioChange() { this.form.scriptId = ''; this.fetchScripts() },
+    fetchMonitorSources() {
+      const scenario = this.scenarios.find(i => i.id === this.form.scenarioId)
+      const projectId = scenario && (scenario.project_id || scenario.projectId)
+      this.form.monitorSourceIds = []
+      if (!projectId) {
+        this.monitorSources = []
+        return
+      }
+      getPerformanceMonitorSourceList({
+        projectId: Number(projectId),
+        enabled: 1,
+        pageNo: 1,
+        pageSize: 200
+      }).then(res => {
+        this.monitorSources = this.listOf(res)
+      }).catch(() => { this.monitorSources = [] })
+    },
+    onScenarioChange() {
+      this.form.scriptId = ''
+      this.fetchScripts()
+      this.fetchMonitorSources()
+    },
     machineLabel(row) { return [row.name, row.host || row.ip || row.host_ip, row.status === 1 ? '可用' : ''].filter(Boolean).join(' / ') },
+    monitorSourceLabel(row) {
+      const type = row.source_type || row.sourceType
+      const typeText = type === 'server_agent' ? '服务器' : (type === 'redis' ? '缓存' : type)
+      return [row.name, typeText, row.env_code || row.envCode].filter(Boolean).join(' / ')
+    },
     buildPayload() {
+      const monitorSourceIds = Array.isArray(this.form.monitorSourceIds) ? this.form.monitorSourceIds : []
       return Object.assign({}, this.form, {
         concurrentUsers: this.form.virtualUsers,
         testMachineId: this.form.machineId,
-        triggerType: 'jenkins'
+        triggerType: 'jenkins',
+        toolOptionsJson: {
+          monitorSourceIds
+        },
+        ext: {
+          monitorSourceIds
+        }
       })
     },
-    nextStep() { this.$refs.form.validate(valid => { if (valid) this.activeStep += 1 }) },
+    nextStep() {
+      this.$refs.form.validate(valid => {
+        if (!valid) return
+        if (this.activeStep === 0) this.fetchMonitorSources()
+        this.activeStep += 1
+      })
+    },
     submitRun() {
       this.submitting = true
       const payload = this.buildPayload()

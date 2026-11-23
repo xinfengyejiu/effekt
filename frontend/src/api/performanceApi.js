@@ -111,3 +111,44 @@ export function updatePerformanceMachine(id, data) {
 export function deletePerformanceMachine(id) {
   return request({ url: '/performance/test-machines/' + id, method: 'delete' })
 }
+
+/** 监控源 CRUD */
+export function getPerformanceMonitorSourceList(params) {
+  return request({ url: '/performance/monitor-sources', method: 'get', params: Object.assign({ pageNo: 1, pageSize: 20 }, params || {}) })
+}
+
+export function createPerformanceMonitorSource(data) {
+  return request({ url: '/performance/monitor-sources', method: 'post', data })
+}
+
+export function updatePerformanceMonitorSource(id, data) {
+  return request({ url: '/performance/monitor-sources/' + id, method: 'put', data })
+}
+
+export function deletePerformanceMonitorSource(id) {
+  return request({ url: '/performance/monitor-sources/' + id, method: 'delete' })
+}
+
+export function getPerformanceMonitorAgentInfo(params) {
+  return request({ url: '/performance/monitor-agent/info', method: 'get', params: params || {} })
+}
+
+export function getPerformanceMonitorServerInfo(params) {
+  return request({ url: '/performance/monitor/server/info', method: 'get', params: params || {} })
+}
+
+export function getPerformanceMonitorCacheInfo(params) {
+  return request({ url: '/performance/monitor/cache/info', method: 'get', params: params || {} })
+}
+
+export function getPerformanceMonitorCacheDatabases(params) {
+  return request({ url: '/performance/monitor/cache/redis/databases', method: 'get', params: params || {} })
+}
+
+export function getPerformanceMonitorCacheKeys(params) {
+  return request({ url: '/performance/monitor/cache/redis/keys', method: 'get', params: params || {} })
+}
+
+export function getPerformanceMonitorCacheValue(params) {
+  return request({ url: '/performance/monitor/cache/redis/value', method: 'get', params: params || {} })
+}

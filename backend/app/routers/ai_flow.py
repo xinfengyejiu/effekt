@@ -82,7 +82,49 @@ async def ai_flow_execute(
     db: Session = Depends(get_db),
 ):
     controller = AiFlowController(await request.json())
+    # FastAPI 下注入 user_id 到 flask.g 兼容层
+    try:
+        from flask import g
+        g.current_user_id = user.get('user_id') or user.get('id')
+    except Exception:
+        pass
     return _ai_response(controller, controller.flow_execute)
+
+
+@router.post("/ai/flow/execution/resume")
+async def ai_flow_resume(
+    request: Request,
+    user: dict = Depends(require_permission("ai_flow:execute")),
+    db: Session = Depends(get_db),
+):
+    body = await request.json()
+    controller = AiFlowController(body)
+    try:
+        from flask import g
+        g.current_user_id = user.get('user_id') or user.get('id')
+    except Exception:
+        pass
+    return _ai_response(controller, controller.flow_resume)
+
+
+@router.post("/ai/flow/execution/cancel")
+async def ai_flow_cancel(
+    request: Request,
+    user: dict = Depends(require_permission("ai_flow:execute")),
+    db: Session = Depends(get_db),
+):
+    controller = AiFlowController(await request.json())
+    return _ai_response(controller, controller.flow_cancel)
+
+
+@router.post("/ai/flow/validate")
+async def ai_flow_validate(
+    request: Request,
+    user: dict = Depends(require_permission("ai_flow:detail")),
+    db: Session = Depends(get_db),
+):
+    controller = AiFlowController(await request.json())
+    return _ai_response(controller, controller.flow_validate)
 
 
 @router.get("/ai/flow/execution/list")
@@ -103,3 +145,133 @@ async def ai_flow_execution_detail(
 ):
     controller = AiFlowController(dict(request.query_params))
     return _ai_response(controller, controller.execution_detail)
+
+
+@router.get("/ai/flow/capabilities")
+async def ai_flow_capabilities(
+    request: Request,
+    user: dict = Depends(require_permission("ai_flow:list")),
+    db: Session = Depends(get_db),
+):
+    controller = AiFlowController(dict(request.query_params))
+    return _ai_response(controller, controller.capability_list)
+
+
+@router.get("/ai/flow/feature-keys")
+async def ai_flow_feature_keys(
+    request: Request,
+    user: dict = Depends(require_permission("ai_flow:list")),
+    db: Session = Depends(get_db),
+):
+    controller = AiFlowController(dict(request.query_params))
+    return _ai_response(controller, controller.feature_key_list)
+
+
+@router.get("/ai/flow/binding/list")
+async def ai_flow_binding_list(
+    request: Request,
+    user: dict = Depends(require_permission("ai_flow:list")),
+    db: Session = Depends(get_db),
+):
+    controller = AiFlowController(dict(request.query_params))
+    return _ai_response(controller, controller.binding_list)
+
+
+@router.get("/ai/flow/binding/get")
+async def ai_flow_binding_get(
+    request: Request,
+    user: dict = Depends(require_permission("ai_flow:detail")),
+    db: Session = Depends(get_db),
+):
+    controller = AiFlowController(dict(request.query_params))
+    return _ai_response(controller, controller.binding_get)
+
+
+@router.post("/ai/flow/binding/upsert")
+async def ai_flow_binding_upsert(
+    request: Request,
+    user: dict = Depends(require_permission("ai_flow:update")),
+    db: Session = Depends(get_db),
+):
+    controller = AiFlowController(await request.json())
+    try:
+        from flask import g
+        g.current_user_id = user.get('user_id') or user.get('id')
+    except Exception:
+        pass
+    return _ai_response(controller, controller.binding_upsert)
+
+
+@router.post("/ai/flow/binding/delete")
+async def ai_flow_binding_delete(
+    request: Request,
+    user: dict = Depends(require_permission("ai_flow:update")),
+    db: Session = Depends(get_db),
+):
+    controller = AiFlowController(await request.json())
+    return _ai_response(controller, controller.binding_delete)
+
+
+@router.get("/ai/flow/templates")
+async def ai_flow_templates(
+    request: Request,
+    user: dict = Depends(require_permission("ai_flow:list")),
+    db: Session = Depends(get_db),
+):
+    controller = AiFlowController(dict(request.query_params))
+    return _ai_response(controller, controller.template_list)
+
+
+@router.post("/ai/flow/templates/install")
+async def ai_flow_templates_install(
+    request: Request,
+    user: dict = Depends(require_permission("ai_flow:create")),
+    db: Session = Depends(get_db),
+):
+    controller = AiFlowController(await request.json())
+    try:
+        from flask import g
+        g.current_user_id = user.get('user_id') or user.get('id')
+    except Exception:
+        pass
+    return _ai_response(controller, controller.template_install)
+
+
+@router.post("/ai/flow/copy")
+async def ai_flow_copy(
+    request: Request,
+    user: dict = Depends(require_permission("ai_flow:create")),
+    db: Session = Depends(get_db),
+):
+    controller = AiFlowController(await request.json())
+    try:
+        from flask import g
+        g.current_user_id = user.get('user_id') or user.get('id')
+    except Exception:
+        pass
+    return _ai_response(controller, controller.flow_copy)
+
+
+@router.post("/ai/flow/publish")
+async def ai_flow_publish(
+    request: Request,
+    user: dict = Depends(require_permission("ai_flow:update")),
+    db: Session = Depends(get_db),
+):
+    controller = AiFlowController(await request.json())
+    try:
+        from flask import g
+        g.current_user_id = user.get('user_id') or user.get('id')
+    except Exception:
+        pass
+    return _ai_response(controller, controller.flow_publish)
+
+
+@router.get("/ai/flow/versions")
+async def ai_flow_versions(
+    request: Request,
+    user: dict = Depends(require_permission("ai_flow:detail")),
+    db: Session = Depends(get_db),
+):
+    controller = AiFlowController(dict(request.query_params))
+    return _ai_response(controller, controller.flow_versions)

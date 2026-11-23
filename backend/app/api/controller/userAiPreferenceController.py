@@ -23,6 +23,16 @@ class UserAiPreferenceController(BaseCrudController):
         user_id = _current_user_id() or self._get(self.req_data, 'userId', 'user_id')
         return UserAiPreferenceService.save_preference(self.session, user_id, self.req_data)
 
+    def preference_activate(self):
+        user_id = _current_user_id() or self._get(self.req_data, 'userId', 'user_id')
+        pref_id = self._get(self.req_data, 'id', 'preferenceId')
+        return UserAiPreferenceService.activate_preference(self.session, user_id, pref_id)
+
+    def preference_delete(self):
+        user_id = _current_user_id() or self._get(self.req_data, 'userId', 'user_id')
+        pref_id = self._get(self.req_data, 'id', 'preferenceId')
+        return UserAiPreferenceService.delete_preference(self.session, user_id, pref_id)
+
     def preference_clear(self):
         user_id = _current_user_id() or self._get(self.req_data, 'userId', 'user_id')
         return UserAiPreferenceService.clear_preference(self.session, user_id)

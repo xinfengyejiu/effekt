@@ -9,6 +9,8 @@ from app.core.response import api_success, api_failure
 from app.api.controller.projectController import ProjectController
 from app.api.controller.projectHookController import ProjectHookController
 from app.api.controller.projectCodePrdController import ProjectCodePrdController
+from app.api.controller.projectUnitTestController import ProjectUnitTestController
+from app.api.service.projectQualityMetricsService import ProjectQualityMetricsService
 
 router = APIRouter(tags=["project"])
 
@@ -45,6 +47,57 @@ async def project_detail(
         return api_success(data=ret)
     finally:
         controller.close_session()
+
+
+@router.get("/project/{project_id}/quality-dashboard")
+async def project_quality_dashboard(
+    project_id: int,
+    request: Request,
+    user: dict = Depends(require_permission("project:detail")),
+    db: Session = Depends(get_db),
+):
+    """项目质量驾驶舱指标（只读聚合）"""
+    params = dict(request.query_params)
+    time_range = params.get('timeRange') or params.get('time_range') or 'last_24h'
+    try:
+        data = ProjectQualityMetricsService.collect(db, project_id, time_range=time_range)
+        return api_success(data=data)
+    except Exception as exc:
+        return api_failure(40011, msg=str(exc)[:200])
+
+
+@router.get("/project/{project_id}/release-checklist")
+async def project_release_checklist_get(
+    project_id: int,
+    request: Request,
+    user: dict = Depends(require_permission("project:detail")),
+    db: Session = Depends(get_db),
+):
+    """提测检查单（与质量助手 precheck 同源）"""
+    params = dict(request.query_params)
+    time_range = params.get('timeRange') or params.get('time_range') or 'last_24h'
+    try:
+        data = ProjectQualityMetricsService.release_checklist(db, project_id, time_range=time_range)
+        return api_success(data=data)
+    except Exception as exc:
+        return api_failure(40011, msg=str(exc)[:200])
+
+
+@router.post("/project/{project_id}/release-checklist")
+async def project_release_checklist_post(
+    project_id: int,
+    request: Request,
+    user: dict = Depends(require_permission("project:detail")),
+    db: Session = Depends(get_db),
+):
+    """生成提测检查单（POST，可带 timeRange）"""
+    body = await request.json() or {}
+    time_range = body.get('timeRange') or body.get('time_range') or 'last_24h'
+    try:
+        data = ProjectQualityMetricsService.release_checklist(db, project_id, time_range=time_range)
+        return api_success(data=data)
+    except Exception as exc:
+        return api_failure(40011, msg=str(exc)[:200])
 
 
 @router.post("/project/create")
@@ -499,5 +552,189 @@ async def project_code_prd_export_docx(
         )
     except Exception as e:
         return api_failure(40012, msg=f'导出失败：{str(e)[:100]}')
+    finally:
+        controller.close_session()
+
+
+# ==================== ProjectUnitTestController routes ====================
+
+@router.post("/project/unit-test/detect")
+async def project_unit_test_detect(
+    request: Request,
+    user: dict = Depends(require_permission("project:update")),
+    db: Session = Depends(get_db),
+):
+    """扫描仓库并返回语言/框架猜测与候选源文件"""
+    body = await request.json()
+    controller = ProjectUnitTestController(body or {})
+    try:
+        ret, err_msg = controller.detect()
+        if err_msg:
+            return api_failure(40016, msg=err_msg)
+        return api_success(data=ret)
+    finally:
+        controller.close_session()
+
+
+@router.get("/project/unit-test/commits")
+async def project_unit_test_commits(
+    request: Request,
+    user: dict = Depends(require_permission("project:detail")),
+    db: Session = Depends(get_db),
+):
+    """列出分支最近提交，用于按提交增量生成单测"""
+    controller = ProjectUnitTestController(dict(request.query_params))
+    try:
+        ret, err_msg = controller.commits()
+        if err_msg:
+            return api_failure(40016, msg=err_msg)
+        return api_success(data=ret)
+    finally:
+        controller.close_session()
+
+
+@router.post("/project/unit-test/generate")
+async def project_unit_test_generate(
+    request: Request,
+    user: dict = Depends(require_permission("project:update")),
+    db: Session = Depends(get_db),
+):
+    """启动代码转单元测试任务"""
+    from flask import g
+    try:
+        g.current_user_id = user.get('user_id')
+    except Exception:
+        pass
+    body = await request.json()
+    if isinstance(body, dict) and not body.get('createdBy') and not body.get('created_by'):
+        body = dict(body)
+        body['createdBy'] = user.get('user_id')
+    controller = ProjectUnitTestController(body or {})
+    try:
+        record_id, err_msg = controller.generate()
+        if err_msg:
+            return api_failure(40012, msg=err_msg, data={'id': record_id})
+        return api_success(data={'id': record_id, 'message': '单元测试生成任务已启动'})
+    finally:
+        controller.close_session()
+
+
+@router.get("/project/unit-test/list")
+async def project_unit_test_list(
+    request: Request,
+    user: dict = Depends(require_permission("project:detail")),
+    db: Session = Depends(get_db),
+):
+    controller = ProjectUnitTestController(dict(request.query_params))
+    try:
+        ret, err_msg = controller.record_list()
+        if err_msg:
+            return api_failure(40016, msg=err_msg)
+        return api_success(data=ret)
+    finally:
+        controller.close_session()
+
+
+@router.get("/project/unit-test/detail")
+async def project_unit_test_detail(
+    request: Request,
+    user: dict = Depends(require_permission("project:detail")),
+    db: Session = Depends(get_db),
+):
+    controller = ProjectUnitTestController(dict(request.query_params))
+    try:
+        ret, err_msg = controller.record_detail()
+        if err_msg:
+            return api_failure(40016, msg=err_msg)
+        return api_success(data=ret)
+    finally:
+        controller.close_session()
+
+
+@router.get("/project/unit-test/progress")
+async def project_unit_test_progress(
+    request: Request,
+    user: dict = Depends(require_permission("project:detail")),
+    db: Session = Depends(get_db),
+):
+    controller = ProjectUnitTestController(dict(request.query_params))
+    try:
+        ret, err_msg = controller.progress()
+        if err_msg:
+            return api_failure(40016, msg=err_msg)
+        return api_success(data=ret)
+    finally:
+        controller.close_session()
+
+
+@router.get("/project/unit-test/file")
+async def project_unit_test_file(
+    request: Request,
+    user: dict = Depends(require_permission("project:detail")),
+    db: Session = Depends(get_db),
+):
+    controller = ProjectUnitTestController(dict(request.query_params))
+    try:
+        ret, err_msg = controller.read_file()
+        if err_msg:
+            return api_failure(40016, msg=err_msg)
+        return api_success(data=ret)
+    finally:
+        controller.close_session()
+
+
+@router.get("/project/unit-test/export-zip")
+async def project_unit_test_export_zip(
+    request: Request,
+    user: dict = Depends(require_permission("project:detail")),
+    db: Session = Depends(get_db),
+):
+    controller = ProjectUnitTestController(dict(request.query_params))
+    try:
+        file_obj, filename, err_msg = controller.export_zip()
+        if err_msg:
+            return api_failure(40016, msg=err_msg)
+        return StreamingResponse(
+            file_obj,
+            media_type='application/zip',
+            headers={'Content-Disposition': f'attachment; filename="{filename}"'}
+        )
+    except Exception as e:
+        return api_failure(40016, msg=f'导出失败：{str(e)[:100]}')
+    finally:
+        controller.close_session()
+
+
+@router.post("/project/unit-test/cancel")
+async def project_unit_test_cancel(
+    request: Request,
+    user: dict = Depends(require_permission("project:update")),
+    db: Session = Depends(get_db),
+):
+    body = await request.json()
+    controller = ProjectUnitTestController(body or {})
+    try:
+        record_id, err_msg = controller.cancel()
+        if err_msg:
+            return api_failure(40012, msg=err_msg)
+        return api_success(data={'id': record_id, 'message': '已取消'})
+    finally:
+        controller.close_session()
+
+
+@router.post("/project/unit-test/run")
+async def project_unit_test_run(
+    request: Request,
+    user: dict = Depends(require_permission("project:update")),
+    db: Session = Depends(get_db),
+):
+    """执行已生成的单元测试并回写结果"""
+    body = await request.json()
+    controller = ProjectUnitTestController(body or {})
+    try:
+        ret, err_msg = controller.run_tests()
+        if err_msg:
+            return api_failure(40012, msg=err_msg)
+        return api_success(data=ret)
     finally:
         controller.close_session()

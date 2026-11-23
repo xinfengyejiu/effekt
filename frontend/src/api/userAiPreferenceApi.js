@@ -12,6 +12,14 @@ export function saveUserAiPreference(data) {
   return request({ url: '/user/ai-preference/save', method: 'post', data: data || {} })
 }
 
+export function activateUserAiPreference(data) {
+  return request({ url: '/user/ai-preference/activate', method: 'post', data: data || {} })
+}
+
+export function deleteUserAiPreference(data) {
+  return request({ url: '/user/ai-preference/delete', method: 'post', data: data || {} })
+}
+
 export function clearUserAiPreference() {
   return request({ url: '/user/ai-preference/clear', method: 'post', data: {} })
 }

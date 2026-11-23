@@ -5,6 +5,31 @@ export function getSkillList(params) {
   return request({ url: '/skill/list', method: 'get', params: params || {} })
 }
 
+export function getSkillTree(params) {
+  return request({ url: '/skill/tree', method: 'get', params: Object.assign({ scope: 'global' }, params || {}) })
+}
+
+/** 上传全局 Skill 包：zip 或文件夹（webkitdirectory）；默认 scope=global */
+export function uploadSkillPackage({ projectId, moduleId, scope, zipFile, files, relativePaths }) {
+  const form = new FormData()
+  form.append('scope', scope || 'global')
+  if (projectId != null && projectId !== '' && (scope === 'project' || scope === 'all')) {
+    form.append('projectId', projectId)
+  }
+  if (moduleId != null && moduleId !== '') form.append('moduleId', moduleId)
+  if (zipFile) form.append('zip', zipFile)
+  if (files && files.length) {
+    files.forEach(f => form.append('files', f))
+    form.append('relativePaths', JSON.stringify(relativePaths || files.map(f => f.webkitRelativePath || f.name)))
+  }
+  return request({
+    url: '/skill/upload-package',
+    method: 'post',
+    data: form,
+    headers: { 'Content-Type': 'multipart/form-data' }
+  })
+}
+
 export function getSkillDetail(skillId) {
   return request({ url: '/skill/detail', method: 'get', params: { skillId } })
 }

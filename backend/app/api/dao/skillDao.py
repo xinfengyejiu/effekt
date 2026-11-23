@@ -118,13 +118,23 @@ class SkillDao(object):
 
     @staticmethod
     def list_skills_by_ids(session, project_id, skill_ids):
+        """按 ID 加载 Skill；允许全局 Skill（project_id=0）与当前项目 Skill。"""
         if not skill_ids:
             return []
-        return session.query(TestSkill).filter(
-            TestSkill.project_id == int(project_id),
-            TestSkill.id.in_([int(skill_id) for skill_id in skill_ids]),
-            TestSkill.is_delete == 0
-        ).all()
+        from sqlalchemy import or_
+        ids = [int(skill_id) for skill_id in skill_ids]
+        filters = [
+            TestSkill.id.in_(ids),
+            TestSkill.is_delete == 0,
+        ]
+        if project_id not in (None, ''):
+            filters.append(or_(
+                TestSkill.project_id == int(project_id),
+                TestSkill.project_id == 0,
+            ))
+        else:
+            filters.append(TestSkill.project_id == 0)
+        return session.query(TestSkill).filter(*filters).all()
 
     @staticmethod
     def list_business_rules_by_ids(session, project_id, rule_ids):

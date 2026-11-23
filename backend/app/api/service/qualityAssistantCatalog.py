@@ -32,6 +32,14 @@ PLATFORM_MODULES = [
         'group': '基础配置',
     },
     {
+        'key': 'quality_dashboard',
+        'name': '质量驾驶舱',
+        'keywords': ['质量驾驶舱', '驾驶舱', '提测检查单', '健康分', '项目质量'],
+        'route': '/test-platform/project/detail?tab=quality',
+        'capability': ['navigate', 'query'],
+        'group': '基础配置',
+    },
+    {
         'key': 'case',
         'name': '用例管理',
         'keywords': ['用例', '测试用例', '用例管理', 'case'],

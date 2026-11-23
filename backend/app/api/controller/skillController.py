@@ -44,3 +44,21 @@ class SkillController(BaseCrudController):
 
     def business_rule_list(self):
         return SkillService.business_rule_list(self.session, self.req_data)
+
+    def skill_tree(self):
+        return SkillService.skill_tree(self.session, self.req_data)
+
+    def skill_upload_package(self, zip_path=None, file_items=None, user_id=None):
+        project_id = self._get(self.req_data, 'projectId', 'project_id')
+        module_id = self._get(self.req_data, 'moduleId', 'module_id')
+        scope = self._get(self.req_data, 'scope', default='global')
+        uid = user_id if user_id is not None else getattr(g, 'current_user_id', None)
+        return SkillService.upload_skill_packages(
+            self.session,
+            project_id=project_id,
+            module_id=module_id,
+            zip_path=zip_path,
+            file_items=file_items,
+            user_id=uid,
+            scope=scope
+        )

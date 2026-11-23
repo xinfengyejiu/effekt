@@ -239,8 +239,10 @@ class PerformanceTestMachine(Base):
 class PerformanceMonitorSource(Base):
     __tablename__ = 'performance_monitor_source'
     id = Column(BigInteger, primary_key=True, autoincrement=True, comment='id')
+    project_id = Column(BigInteger, nullable=False, comment='项目ID')
+    product_id = Column(BigInteger, comment='产品ID')
     name = Column(String(128), nullable=False, comment='监控源名称')
-    source_type = Column(String(64), nullable=False, comment='监控源类型')
+    source_type = Column(String(64), nullable=False, comment='监控源类型：server_agent/redis')
     env_code = Column(String(32), comment='环境编码')
     endpoint = Column(String(512), comment='服务地址')
     auth_config_json = Column(JSONB, server_default=text("'{}'::jsonb"), comment='鉴权配置')

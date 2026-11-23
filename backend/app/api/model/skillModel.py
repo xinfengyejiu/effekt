@@ -20,6 +20,7 @@ class TestSkill(Base):
     reasoning_path = Column(Text, comment='推理路径')
     output_spec = Column(Text, comment='输出规范')
     skill_file_path = Column(String(512), comment='Skill文件路径，指向config/skills下生成的SKILL.md')
+    package_rel_path = Column(String(512), comment='Skill包相对路径（文件夹上传时保留的目录层级）')
     skill_type = Column(SmallInteger, nullable=False, default=1, comment='类型：1通用测试策略 2历史缺陷模式 3边界场景 4接口测试 5UI测试 6性能测试 7安全测试 8数据一致性 9并发幂等 99其他')
     risk_level = Column(SmallInteger, nullable=False, default=2, comment='风险等级：0高 1中高 2中 3低')
     tags = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"), comment='标签数组')
